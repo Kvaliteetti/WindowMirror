@@ -1,0 +1,190 @@
+<Window x:Class="WindowMirror.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Window Mirror" Icon="app.ico" Width="540" SizeToContent="Height"
+        ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen">
+    <Window.Resources>
+        <Style TargetType="TextBox">
+            <Setter Property="Width" Value="54"/>
+            <Setter Property="Margin" Value="4,0,2,0"/>
+            <Setter Property="Padding" Value="3,2"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+        <Style TargetType="Button">
+            <Setter Property="Padding" Value="10,4"/>
+        </Style>
+
+        <!-- Buttons of the 3x3 quick-position grid -->
+        <Style x:Key="PositionButton" TargetType="Button">
+            <Setter Property="Width" Value="28"/>
+            <Setter Property="Height" Value="20"/>
+            <Setter Property="Margin" Value="1"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Focusable" Value="False"/>
+        </Style>
+
+        <!-- Small +/- buttons next to the number fields; they don't take keyboard focus and repeat while held -->
+        <Style x:Key="StepButton" TargetType="RepeatButton">
+            <Setter Property="Width" Value="20"/>
+            <Setter Property="Height" Value="24"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Delay" Value="400"/>
+            <Setter Property="Interval" Value="80"/>
+        </Style>
+    </Window.Resources>
+
+    <StackPanel Margin="14" Grid.IsSharedSizeScope="True">
+
+        <!-- Source window picker -->
+        <TextBlock Text="Source window" FontWeight="SemiBold"/>
+        <ComboBox x:Name="WindowCombo" DisplayMemberPath="Title" Margin="0,4,0,0"
+                  DropDownOpened="WindowCombo_DropDownOpened"
+                  SelectionChanged="WindowCombo_SelectionChanged"/>
+        <TextBlock x:Name="SourceInfo" Foreground="Gray" Margin="0,4,0,0" TextWrapping="Wrap"/>
+
+        <!-- Source region: X and Y in the first column, Width and Height in the second.
+             The columns are shared with the target region below, so the two sections line up. -->
+        <GroupBox Header="Source region (client-area pixels)" Margin="0,12,0,0" Padding="8">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="8"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="Col0"/>
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="Col1"/>
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="Col2"/>
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="Col3"/>
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="Col4"/>
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="Col5"/>
+                </Grid.ColumnDefinitions>
+
+                <TextBlock Text="X" Grid.Row="0" Grid.Column="0" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                <TextBox x:Name="SrcX" Text="0" Grid.Row="0" Grid.Column="1"/>
+                <StackPanel Grid.Row="0" Grid.Column="2" Orientation="Horizontal" Margin="0,0,10,0" VerticalAlignment="Center">
+                    <RepeatButton Style="{StaticResource StepButton}" Content="−" Tag="SrcX" Click="StepDown_Click" ToolTip="Decrease by 1 (hold Shift for 10)"/>
+                    <RepeatButton Style="{StaticResource StepButton}" Content="+" Tag="SrcX" Click="StepUp_Click" Margin="2,0,0,0" ToolTip="Increase by 1 (hold Shift for 10)"/>
+                </StackPanel>
+                <TextBlock Text="Y" Grid.Row="2" Grid.Column="0" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                <TextBox x:Name="SrcY" Text="0" Grid.Row="2" Grid.Column="1"/>
+                <StackPanel Grid.Row="2" Grid.Column="2" Orientation="Horizontal" Margin="0,0,10,0" VerticalAlignment="Center">
+                    <RepeatButton Style="{StaticResource StepButton}" Content="−" Tag="SrcY" Click="StepDown_Click" ToolTip="Decrease by 1 (hold Shift for 10)"/>
+                    <RepeatButton Style="{StaticResource StepButton}" Content="+" Tag="SrcY" Click="StepUp_Click" Margin="2,0,0,0" ToolTip="Increase by 1 (hold Shift for 10)"/>
+                </StackPanel>
+                <TextBlock Text="Width" Grid.Row="0" Grid.Column="3" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                <TextBox x:Name="SrcW" Text="400" Grid.Row="0" Grid.Column="4"/>
+                <StackPanel Grid.Row="0" Grid.Column="5" Orientation="Horizontal" Margin="0,0,10,0" VerticalAlignment="Center">
+                    <RepeatButton Style="{StaticResource StepButton}" Content="−" Tag="SrcW" Click="StepDown_Click" ToolTip="Decrease by 1 (hold Shift for 10)"/>
+                    <RepeatButton Style="{StaticResource StepButton}" Content="+" Tag="SrcW" Click="StepUp_Click" Margin="2,0,0,0" ToolTip="Increase by 1 (hold Shift for 10)"/>
+                </StackPanel>
+                <TextBlock Text="Height" Grid.Row="2" Grid.Column="3" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                <TextBox x:Name="SrcH" Text="300" Grid.Row="2" Grid.Column="4"/>
+                <StackPanel Grid.Row="2" Grid.Column="5" Orientation="Horizontal" Margin="0,0,10,0" VerticalAlignment="Center">
+                    <RepeatButton Style="{StaticResource StepButton}" Content="−" Tag="SrcH" Click="StepDown_Click" ToolTip="Decrease by 1 (hold Shift for 10)"/>
+                    <RepeatButton Style="{StaticResource StepButton}" Content="+" Tag="SrcH" Click="StepUp_Click" Margin="2,0,0,0" ToolTip="Increase by 1 (hold Shift for 10)"/>
+                </StackPanel>
+            </Grid>
+        </GroupBox>
+
+        <!-- Target region. A shared grid keeps the X and Y boxes in one column and the Scale and Opacity boxes in
+             another; the quick-position buttons sit to the right and span both rows. -->
+        <GroupBox Header="Target region (screen position; size follows the source region)" Margin="0,8,0,0" Padding="8">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="8"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="8"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="Col0"/>
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="Col1"/>
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="Col2"/>
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="Col3"/>
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="Col4"/>
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="Col5"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+            <TextBlock Text="X" Grid.Row="0" Grid.Column="0" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+            <TextBox x:Name="DstX" Text="408" Grid.Row="0" Grid.Column="1"/>
+            <StackPanel Grid.Row="0" Grid.Column="2" Orientation="Horizontal" Margin="0,0,10,0" VerticalAlignment="Center">
+                <RepeatButton Style="{StaticResource StepButton}" Content="−" Tag="DstX" Click="StepDown_Click" ToolTip="Decrease by 1 (hold Shift for 10)"/>
+                <RepeatButton Style="{StaticResource StepButton}" Content="+" Tag="DstX" Click="StepUp_Click" Margin="2,0,0,0" ToolTip="Increase by 1 (hold Shift for 10)"/>
+            </StackPanel>
+            <TextBlock Text="Scale" Grid.Row="0" Grid.Column="3" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+            <TextBox x:Name="ScaleBox" Text="1" Grid.Row="0" Grid.Column="4" ToolTip="Target size = source region size × scale (for example 0.5, 1 or 1.5)"/>
+            <StackPanel Grid.Row="0" Grid.Column="5" Orientation="Horizontal" Margin="0,0,10,0" VerticalAlignment="Center">
+                <RepeatButton Style="{StaticResource StepButton}" Content="−" Tag="ScaleBox" Click="StepDown_Click" ToolTip="Decrease by 0.1 (hold Shift for 1)"/>
+                <RepeatButton Style="{StaticResource StepButton}" Content="+" Tag="ScaleBox" Click="StepUp_Click" Margin="2,0,0,0" ToolTip="Increase by 0.1 (hold Shift for 1)"/>
+            </StackPanel>
+            <TextBlock Text="Y" Grid.Row="2" Grid.Column="0" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+            <TextBox x:Name="DstY" Text="0" Grid.Row="2" Grid.Column="1"/>
+            <StackPanel Grid.Row="2" Grid.Column="2" Orientation="Horizontal" Margin="0,0,10,0" VerticalAlignment="Center">
+                <RepeatButton Style="{StaticResource StepButton}" Content="−" Tag="DstY" Click="StepDown_Click" ToolTip="Decrease by 1 (hold Shift for 10)"/>
+                <RepeatButton Style="{StaticResource StepButton}" Content="+" Tag="DstY" Click="StepUp_Click" Margin="2,0,0,0" ToolTip="Increase by 1 (hold Shift for 10)"/>
+            </StackPanel>
+            <TextBlock Text="Opacity" Grid.Row="2" Grid.Column="3" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+            <TextBox x:Name="OpacityBox" Text="100" Grid.Row="2" Grid.Column="4" ToolTip="How opaque the target is, 0 to 100 percent"/>
+            <StackPanel Grid.Row="2" Grid.Column="5" Orientation="Horizontal" Margin="0,0,10,0" VerticalAlignment="Center">
+                <RepeatButton Style="{StaticResource StepButton}" Content="−" Tag="OpacityBox" Click="StepDown_Click" ToolTip="Decrease by 1 (hold Shift for 10)"/>
+                <RepeatButton Style="{StaticResource StepButton}" Content="+" Tag="OpacityBox" Click="StepUp_Click" Margin="2,0,0,0" ToolTip="Increase by 1 (hold Shift for 10)"/>
+            </StackPanel>
+
+                <!-- Under the Y field: show the target only while the source window is the active window -->
+                <CheckBox x:Name="HideWhenInactiveBox" Content="Hide when window is inactive"
+                          ToolTip="Hides target region when source window is inactive"
+                          Grid.Row="4" Grid.Column="0" Grid.ColumnSpan="6"
+                          HorizontalAlignment="Left" VerticalAlignment="Center"
+                          Checked="HideWhenInactive_Changed" Unchecked="HideWhenInactive_Changed"/>
+
+                <!-- Quick position: each button puts the target at the matching place on the screen -->
+                <StackPanel Grid.Row="0" Grid.Column="6" Grid.RowSpan="3" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="Quick position" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <UniformGrid Rows="3" Columns="3">
+                    <Button Style="{StaticResource PositionButton}" Content="↖" Tag="0,0" ToolTip="Top left of the screen the target is on" Click="PositionButton_Click"/>
+                    <Button Style="{StaticResource PositionButton}" Content="↑" Tag="0,1" ToolTip="Top center of the screen the target is on" Click="PositionButton_Click"/>
+                    <Button Style="{StaticResource PositionButton}" Content="↗" Tag="0,2" ToolTip="Top right of the screen the target is on" Click="PositionButton_Click"/>
+                    <Button Style="{StaticResource PositionButton}" Content="←" Tag="1,0" ToolTip="Middle left of the screen the target is on" Click="PositionButton_Click"/>
+                    <Button Style="{StaticResource PositionButton}" Content="●" Tag="1,1" ToolTip="Center of the screen the target is on" Click="PositionButton_Click"/>
+                    <Button Style="{StaticResource PositionButton}" Content="→" Tag="1,2" ToolTip="Middle right of the screen the target is on" Click="PositionButton_Click"/>
+                    <Button Style="{StaticResource PositionButton}" Content="↙" Tag="2,0" ToolTip="Bottom left of the screen the target is on" Click="PositionButton_Click"/>
+                    <Button Style="{StaticResource PositionButton}" Content="↓" Tag="2,1" ToolTip="Bottom center of the screen the target is on" Click="PositionButton_Click"/>
+                    <Button Style="{StaticResource PositionButton}" Content="↘" Tag="2,2" ToolTip="Bottom right of the screen the target is on" Click="PositionButton_Click"/>
+                    </UniformGrid>
+                </StackPanel>
+            </Grid>
+        </GroupBox>
+
+        <!-- Button row: the main buttons on the left, About on the right -->
+        <Grid Margin="0,14,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Orientation="Horizontal">
+                <Button x:Name="StartStopButton" Content="Start" MinWidth="64" Click="StartStop_Click"/>
+                <ToggleButton x:Name="EditToggle" Content="Edit mode" Margin="24,0,0,0" Padding="10,4"
+                              Checked="EditToggle_Checked" Unchecked="EditToggle_Unchecked"/>
+                <Button Content="Copy command" Margin="8,0,0,0" Click="CopyCommand_Click"
+                        ToolTip="Copies a command line with the current settings to the clipboard"/>
+            </StackPanel>
+
+            <Button Grid.Column="1" Content="About" Click="About_Click"/>
+        </Grid>
+
+        <!-- Shown after "Copy command" so the text can also be selected manually -->
+        <TextBox x:Name="CommandBox" Visibility="Collapsed" IsReadOnly="True" TextWrapping="Wrap"
+                 Width="Auto" Margin="0,10,0,0" HorizontalAlignment="Stretch"/>
+
+        <TextBlock x:Name="StatusText" Margin="0,10,0,0" TextWrapping="Wrap"/>
+    </StackPanel>
+</Window>

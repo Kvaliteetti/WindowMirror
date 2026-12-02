@@ -1,0 +1,168 @@
+namespace WindowMirror;
+
+/// <summary>
+/// The target: a click-through window showing a live DWM thumbnail of a region of the source window.
+/// Its opacity is set with <see cref="SetOpacity"/>. In edit mode a separate, fully opaque orange
+/// <see cref="TargetFrameWindow"/> is shown on top of it and handles moving/resizing; this window
+/// follows the frame and forwards its <see cref="FrameWindowBase.UserRectChanged"/> events.
+/// </summary>
+public sealed class OverlayWindow : FrameWindowBase
+{
+    private readonly TargetFrameWindow _frame = new();
+    private IntPtr _thumb = IntPtr.Zero;
+    private PxRect _src;
+    private bool _editMode;
+    private bool _hiddenByPolicy;   // hidden on purpose (source minimized or inactive): moving the window must not show it
+
+    public OverlayWindow()
+    {
+        _frame.UserRectChanged += OnFrameMoved;
+        _frame.PointerPressed += () =>
+        {
+            // Clicking the orange frame brings the whole target to the front: the image first, then the frame on top of it.
+            BringToFront();
+            _frame.BringToFront();
+        };
+    }
+
+    private void OnFrameMoved(PxRect r)
+    {
+        Place(r);                    // the image window follows the frame
+        RaiseUserRectChanged(r);
+    }
+
+    protected override void Paint(IntPtr hdc, RECT client) => Fill(hdc, client, 0, 0, 0);
+
+    /// <summary>
+    /// Places the target at <paramref name="dst"/> (screen pixels) and mirrors
+    /// <paramref name="src"/> (pixels, relative to the source window's client area) into it.
+    /// Returns the HRESULT (0 = success).
+    /// </summary>
+    public int Start(IntPtr source, PxRect src, PxRect dst)
+    {
+        ReleaseThumbnail();
+        _src = src;
+
+        Place(dst);
+
+        int hr = NativeMethods.DwmRegisterThumbnail(Handle, source, out _thumb);
+        if (hr != 0)
+        {
+            _thumb = IntPtr.Zero;
+            return hr;
+        }
+        return UpdateThumbnail();
+    }
+
+    /// <summary>Changes the mirrored region and the window rectangle together (used for live updates).</summary>
+    public void SetRegions(PxRect src, PxRect dst)
+    {
+        _src = src;
+        Place(dst);   // also refreshes the thumbnail and the frame
+    }
+
+    /// <summary>Changes the mirrored region without re-registering (used for live preview while editing).</summary>
+    public void SetSourceRegion(PxRect src)
+    {
+        _src = src;
+        UpdateThumbnail();
+    }
+
+    /// <summary>
+    /// Sets how opaque the target is (percent, 0–100) using the layered-window alpha, so the mirrored
+    /// image fades into whatever is behind it. The orange edit frame is a separate window and is not affected.
+    /// </summary>
+    public void SetOpacity(double percent)
+    {
+        byte alpha = (byte)Math.Clamp(Math.Round(percent / 100.0 * 255.0), 0, 255);
+        NativeMethods.SetLayeredWindowAttributes(Handle, 0, alpha, NativeMethods.LWA_ALPHA);
+    }
+
+    /// <summary>Edit mode shows the orange frame over the target; the target window itself always stays click-through.</summary>
+    public override void SetEditing(bool editing)
+    {
+        _editMode = editing;
+
+        if (!editing)
+        {
+            _frame.Hide();
+            return;
+        }
+
+        // The orange frame appears on top of the target image.
+        if (IsVisible) _frame.Place(CurrentRect, raise: true);
+    }
+
+    protected override bool AllowShow => !_hiddenByPolicy;
+
+    protected override void OnPlaced()
+    {
+        UpdateThumbnail();
+
+        // The orange frame follows this window's position and size (its z-order stays above the image).
+        if (_editMode && IsVisible) _frame.Place(CurrentRect);
+    }
+
+    /// <summary>Shows or hides the target on purpose (source minimized, or inactive with that option on).</summary>
+    public void SetVisible(bool visible)
+    {
+        _hiddenByPolicy = !visible;
+        if (_thumb == IntPtr.Zero) return;
+
+        if (visible && !IsVisible)
+        {
+            Show();
+            if (_editMode) _frame.Place(CurrentRect);
+        }
+        else if (!visible && IsVisible)
+        {
+            Hide();
+            _frame.Hide();
+        }
+    }
+
+    public void Clear()
+    {
+        ReleaseThumbnail();
+        Hide();
+        _frame.Hide();
+    }
+
+    public override void Close()
+    {
+        ReleaseThumbnail();
+        _frame.Close();
+        base.Close();
+    }
+
+    private int UpdateThumbnail()
+    {
+        if (_thumb == IntPtr.Zero) return 0;
+
+        NativeMethods.GetClientRect(Handle, out var c);
+        if (c.Right <= 0 || c.Bottom <= 0) return 0;
+
+        var props = new DWM_THUMBNAIL_PROPERTIES
+        {
+            dwFlags = NativeMethods.DWM_TNP_RECTDESTINATION | NativeMethods.DWM_TNP_RECTSOURCE |
+                      NativeMethods.DWM_TNP_OPACITY | NativeMethods.DWM_TNP_VISIBLE |
+                      NativeMethods.DWM_TNP_SOURCECLIENTAREAONLY,
+            // The image always fills the whole target window; the edit frame is drawn over it, not around it.
+            rcDestination = new RECT(0, 0, c.Right, c.Bottom),
+            rcSource = new RECT(_src.X, _src.Y, _src.X + _src.W, _src.Y + _src.H),
+            opacity = 255,
+            fVisible = true,
+            fSourceClientAreaOnly = true   // source coordinates are always relative to the client area
+        };
+        return NativeMethods.DwmUpdateThumbnailProperties(_thumb, ref props);
+    }
+
+    private void ReleaseThumbnail()
+    {
+        if (_thumb != IntPtr.Zero)
+        {
+            NativeMethods.DwmUnregisterThumbnail(_thumb);
+            _thumb = IntPtr.Zero;
+        }
+    }
+}
