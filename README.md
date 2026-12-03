@@ -7,6 +7,7 @@ Mirror a region of any window onto a click-through overlay that you can place an
 Initial idea for this program is to adjust positions of UI elements in games to easier to read places, but you could also use this to play a youtube video in corner of your game window (for you single monitor users).
 
 For example in Path of Exile 2 you could show your stun bar and ability uses/cooldown icons under your character:
+
 <img width="213" height="257" alt="WindowMirrorPoE2Example" src="https://github.com/user-attachments/assets/5c9f4336-d3ff-4d2a-8b6b-fa69f917daee" />
 
 ## What it does
@@ -22,7 +23,6 @@ Window Mirror shows a live copy of part of another window in a separate, always-
 Things to know:
 
 - Only the client area of the source window can be mirrored, not its title bar or borders.
-- Won't work in full
 
 ## Installation
 
@@ -38,7 +38,3 @@ Things to know:
 2. Press **Edit Mode** to use mouse to adjust source and target region positions. Alternatively you can adjust textfield values for more precise control.
 3. To save your settings for future use, press **Copy Command**. This will copy the command line run command to clipboard that you can use to start the program with current the settings. 
 4. For example, you can add this to a shortcut by right clicking your desktop -> New -> Shortcut. In **Type the location of the item** field paste (Ctrl+v) the value into the field. Press **Next** and name it as you like and press **Finish**. Running this shortcut will start the WindowMirror with your saved settings.
-
-## License
-
-MIT. See [LICENSE](LICENSE).
