@@ -99,6 +99,15 @@ public partial class MainWindow : Window
     {
         var region = new Region(name);
         region.Overlay.UserRectChanged += r => OverlayMoved(region, r);
+        region.Overlay.SelectRequested += () =>
+        {
+            // Edit mode: clicking another region's target selects that region. The switch happens after the click has
+            // been fully handled, because it changes the very window that was clicked (and shows the frames over it).
+            Dispatcher.InvokeAsync(() =>
+            {
+                if (_editing && _regions.Contains(region)) RegionCombo.SelectedItem = region;
+            });
+        };
         return region;
     }
 
@@ -137,7 +146,11 @@ public partial class MainWindow : Window
         LoadFields(next);
         UpdateRegionButtons();
 
-        if (_editing) RefreshEditedRegion();   // edit mode follows the selected region
+        if (_editing)
+        {
+            RefreshEditedRegion();               // edit mode follows the selected region
+            next.Overlay.BringTargetToFront();   // its target and orange frame go in front, so they are seen at once
+        }
     }
 
     private void NewRegion_Click(object sender, RoutedEventArgs e)
@@ -458,19 +471,23 @@ public partial class MainWindow : Window
             ApplyAndReport();
     }
 
-    /// <summary>Shows the selected window's client size.</summary>
+    /// <summary>
+    /// Shows the selected window's client size in the header of the source group, for example
+    /// "Source region (1920 × 1080 px)".
+    /// </summary>
     private void UpdateSourceInfo()
     {
-        if (WindowCombo.SelectedItem is not WindowItem item)
+        string? info = null;
+
+        if (WindowCombo.SelectedItem is WindowItem item)
         {
-            SourceInfo.Text = "";
-            return;
+            if (NativeMethods.IsIconic(item.Hwnd))
+                info = "Window is minimized";
+            else if (NativeMethods.GetClientRect(item.Hwnd, out var c))
+                info = $"{c.Right - c.Left} × {c.Bottom - c.Top} px";
         }
 
-        if (NativeMethods.IsIconic(item.Hwnd))
-            SourceInfo.Text = "Window is minimized";
-        else if (NativeMethods.GetClientRect(item.Hwnd, out var c))
-            SourceInfo.Text = $"Client area: {c.Right - c.Left} × {c.Bottom - c.Top} px";
+        SourceGroup.Header = info is null ? "Source region" : $"Source region ({info})";
     }
 
     // ---------- Start / stop ----------
@@ -681,7 +698,7 @@ public partial class MainWindow : Window
 
         SetStatus("Edit mode: orange frame = target, blue frame = source. Drag the middle to move, " +
                   "drag edges or corners to resize. Resizing the target changes Scale. " +
-                  "Only the selected region has frames; pick another one in the Region list to edit it.");
+                  "Only the selected region has frames; click another region's target, or pick it in the Region list, to edit it.");
     }
 
     private void EditToggle_Unchecked(object sender, RoutedEventArgs e)
@@ -693,7 +710,11 @@ public partial class MainWindow : Window
         FrameWindowBase.StackBelow = IntPtr.Zero;
         Topmost = false;
 
-        foreach (var r in _regions) r.Overlay.SetEditing(false);
+        foreach (var r in _regions)
+        {
+            r.Overlay.SetEditing(false);
+            r.Overlay.SetSelectable(false);   // the targets are click-through again
+        }
         _sourceFrame.SetEditing(false);
         _sourceFrame.Hide();
         UpdateTargetVisibility();   // the visibility options apply again ("Hide when window is inactive")
@@ -710,7 +731,10 @@ public partial class MainWindow : Window
 
         var current = Current;
         foreach (var r in _regions)
+        {
             if (r != current) r.Overlay.SetEditing(false);
+            r.Overlay.SetSelectable(r != current);   // a click on another region's target selects that region
+        }
 
         current.Overlay.SetEditing(true);
         _sourceFrame.SetEditing(true);

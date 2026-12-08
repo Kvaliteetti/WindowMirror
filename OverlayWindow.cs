@@ -12,6 +12,7 @@ public sealed class OverlayWindow : FrameWindowBase
     private IntPtr _thumb = IntPtr.Zero;
     private PxRect _src;
     private bool _editMode;
+    private bool _selectable;   // edit mode, region not active: clicking this target asks for its region to be selected
     private bool _hiddenByPolicy;   // hidden on purpose (source minimized or inactive): moving the window must not show it
 
     public OverlayWindow()
@@ -19,9 +20,8 @@ public sealed class OverlayWindow : FrameWindowBase
         _frame.UserRectChanged += OnFrameMoved;
         _frame.PointerPressed += () =>
         {
-            // Clicking the orange frame brings the whole target to the front: the image first, then the frame on top of it.
-            BringToFront();
-            _frame.BringToFront();
+            // Clicking the orange frame brings the whole target to the front.
+            BringTargetToFront();
         };
     }
 
@@ -92,6 +92,36 @@ public sealed class OverlayWindow : FrameWindowBase
 
         // The orange frame appears on top of the target image.
         if (IsVisible) _frame.Place(CurrentRect, raise: true);
+    }
+
+    /// <summary>Brings the whole target in front of the other frames: the image first, then the orange frame on top of it.</summary>
+    public void BringTargetToFront()
+    {
+        BringToFront();
+        _frame.BringToFront();
+    }
+
+    /// <summary>Raised when the user clicks this target while it is selectable (see <see cref="SetSelectable"/>).</summary>
+    public event Action? SelectRequested;
+
+    /// <summary>
+    /// In edit mode the targets of the regions that are not active are made clickable, so a click on one of them can
+    /// select its region. Otherwise targets are click-through.
+    /// </summary>
+    public void SetSelectable(bool selectable)
+    {
+        if (selectable == _selectable) return;
+
+        _selectable = selectable;
+        SetClickThrough(!selectable);
+    }
+
+    protected override bool OnIdleClick()
+    {
+        if (!_selectable) return false;
+
+        SelectRequested?.Invoke();
+        return true;
     }
 
     protected override bool AllowShow => !_hiddenByPolicy;

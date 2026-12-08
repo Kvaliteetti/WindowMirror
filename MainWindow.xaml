@@ -45,7 +45,6 @@
         <ComboBox x:Name="WindowCombo" DisplayMemberPath="Title" Margin="0,4,0,0"
                   DropDownOpened="WindowCombo_DropDownOpened"
                   SelectionChanged="WindowCombo_SelectionChanged"/>
-        <TextBlock x:Name="SourceInfo" Foreground="Gray" Margin="0,4,0,0" TextWrapping="Wrap"/>
 
         <!-- Regions: each one is a source/target pair. The fields below edit the selected region. -->
         <Grid Margin="0,12,0,0">
@@ -74,7 +73,7 @@
 
         <!-- Source region: X and Y in the first column, Width and Height in the second.
              The columns are shared with the target region below, so the two sections line up. -->
-        <GroupBox Header="Source region (client-area pixels)" Margin="0,12,0,0" Padding="8">
+        <GroupBox x:Name="SourceGroup" Header="Source region" Margin="0,12,0,0" Padding="8">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>

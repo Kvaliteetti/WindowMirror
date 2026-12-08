@@ -30,6 +30,13 @@ public sealed class TargetFrameWindow : FrameWindowBase
 
     protected override void OnPlaced() => UpdateBitmap();
 
+    // A frame that was hidden is drawn again from scratch the next time it is shown, so it never comes back empty.
+    protected override void OnHidden()
+    {
+        _bitmapW = 0;
+        _bitmapH = 0;
+    }
+
     private void UpdateBitmap()
     {
         if (!IsVisible) return;

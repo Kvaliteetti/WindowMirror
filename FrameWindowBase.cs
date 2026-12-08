@@ -102,8 +102,27 @@ public abstract class FrameWindowBase
     /// <summary>Lets a derived class raise <see cref="UserRectChanged"/> (e.g. to forward another window's drag).</summary>
     protected void RaiseUserRectChanged(PxRect r) => UserRectChanged?.Invoke(r);
 
+    /// <summary>Called after the window was hidden with <see cref="Hide"/>.</summary>
+    protected virtual void OnHidden() { }
+
     /// <summary>Called after the window was moved/resized or its mode changed.</summary>
     protected virtual void OnPlaced() { }
+
+    /// <summary>
+    /// Called when the left mouse button is pressed on this window while it is not in edit mode (which only happens
+    /// if click-through was switched off). Return true if the click was handled.
+    /// </summary>
+    protected virtual bool OnIdleClick() => false;
+
+    /// <summary>Switches click-through on or off: when on, the mouse passes to whatever is underneath the window.</summary>
+    protected void SetClickThrough(bool clickThrough)
+    {
+        if (Handle == IntPtr.Zero) return;
+
+        int ex = NativeMethods.GetWindowLong(Handle, NativeMethods.GWL_EXSTYLE);
+        ex = clickThrough ? ex | NativeMethods.WS_EX_TRANSPARENT : ex & ~NativeMethods.WS_EX_TRANSPARENT;
+        NativeMethods.SetWindowLong(Handle, NativeMethods.GWL_EXSTYLE, ex);
+    }
 
     /// <summary>When false, <see cref="Place"/> moves the window but doesn't make a hidden window visible.</summary>
     protected virtual bool AllowShow => true;
@@ -147,7 +166,10 @@ public abstract class FrameWindowBase
 
     public void Hide()
     {
-        if (Handle != IntPtr.Zero) NativeMethods.ShowWindow(Handle, NativeMethods.SW_HIDE);
+        if (Handle == IntPtr.Zero) return;
+
+        NativeMethods.ShowWindow(Handle, NativeMethods.SW_HIDE);
+        OnHidden();
     }
 
     public virtual void Close()
@@ -249,6 +271,7 @@ public abstract class FrameWindowBase
                     BeginDrag();
                     return IntPtr.Zero;
                 }
+                if (OnIdleClick()) return IntPtr.Zero;
                 break;
 
             case NativeMethods.WM_MOUSEMOVE:
