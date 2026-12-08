@@ -11,11 +11,8 @@ public sealed class CliOptions
     public const double MaxOpacity = 100;
 
     public string? Window { get; private set; }
-    public PxRect? Source { get; private set; }
-    public double? Scale { get; private set; }
-    public POINT? Position { get; private set; }
-    public double? Opacity { get; private set; }
-    public bool HideWhenInactive { get; private set; }
+    /// <summary>The regions given on the command line (empty if none were).</summary>
+    public List<RegionSpec> Regions { get; } = new();
     public bool Start { get; private set; }
     public bool Edit { get; private set; }
     public bool Help { get; private set; }
@@ -24,6 +21,8 @@ public sealed class CliOptions
     public const string Usage =
         "Usage: WindowMirror.exe [options]\n\n" +
         "  --window \"title\"   Source window: its exact title, or part of it (case-insensitive)\n" +
+        "  --region \"name\"    Start a new region. The options below apply to it until the next --region.\n" +
+        "                     Options given before the first --region apply to a first region.\n" +
         "  --source X,Y,W,H   Region of the source window's client area to mirror (pixels)\n" +
         "  --scale S          Target size = source region size × S (default 1, e.g. 0.5 or 1.5)\n" +
         "  --position X,Y     Top-left corner of the target on screen (pixels; default: just right of the source region)\n" +
@@ -32,13 +31,26 @@ public sealed class CliOptions
         "  --start            Start mirroring immediately\n" +
         "  --edit             Start mirroring and open in edit mode\n" +
         "  --help             Show this help\n\n" +
-        "Example:\n" +
-        "  WindowMirror.exe --window \"Notepad\" --source 0,0,400,300 --scale 1.5 --position 100,100 --opacity 80 --start";
+        "Example (two regions of one window):\n" +
+        "  WindowMirror.exe --window \"Notepad\" --region \"Top\" --source 0,0,400,100 --scale 1.5 --position 100,100\n" +
+        "                   --region \"Bottom\" --source 0,200,400,100 --position 100,400 --start";
 
     public static CliOptions Parse(IReadOnlyList<string> args)
     {
         var o = new CliOptions();
         int i = 0;
+
+        // Region options apply to the region started by the last --region (or to a first, implicit one).
+        RegionSpec? current = null;
+        RegionSpec CurrentSpec()
+        {
+            if (current is null)
+            {
+                current = new RegionSpec();
+                o.Regions.Add(current);
+            }
+            return current;
+        }
 
         while (i < args.Count)
         {
@@ -67,28 +79,38 @@ public sealed class CliOptions
                     }
                     break;
 
+                case "--region":
+                {
+                    string? regionName = Value();
+                    if (string.IsNullOrWhiteSpace(regionName)) o.Errors.Add("--region needs a name.");
+
+                    current = new RegionSpec { Name = string.IsNullOrWhiteSpace(regionName) ? null : regionName.Trim() };
+                    o.Regions.Add(current);
+                    break;
+                }
+
                 case "--source":
-                    if (TryParseRect(Value(), out var src)) o.Source = src;
+                    if (TryParseRect(Value(), out var src)) CurrentSpec().Source = src;
                     else o.Errors.Add("--source must look like X,Y,W,H (whole numbers, W and H greater than 0).");
                     break;
 
                 case "--scale":
-                    if (TryParseScale(Value(), out var scale)) o.Scale = scale;
+                    if (TryParseScale(Value(), out var scale)) CurrentSpec().Scale = scale;
                     else o.Errors.Add("--scale must be a number greater than 0 (for example 0.5, 1 or 1.5).");
                     break;
 
                 case "--position":
-                    if (TryParsePoint(Value(), out var pos)) o.Position = pos;
+                    if (TryParsePoint(Value(), out var pos)) CurrentSpec().Position = pos;
                     else o.Errors.Add("--position must look like X,Y (whole numbers).");
                     break;
 
                 case "--opacity":
-                    if (TryParseOpacity(Value(), out var opacity)) o.Opacity = opacity;
+                    if (TryParseOpacity(Value(), out var opacity)) CurrentSpec().Opacity = opacity;
                     else o.Errors.Add("--opacity must be a number from 0 to 100 (percent).");
                     break;
 
                 case "--hide-when-inactive":
-                    o.HideWhenInactive = true;
+                    CurrentSpec().HideWhenInactive = true;
                     break;
 
                 case "--start":
@@ -178,9 +200,8 @@ public sealed class CliOptions
 
     // ---------- Building a command line from the current settings ----------
 
-    public static string BuildCommandLine(
-        string? exePath, string windowTitle, PxRect source, double scale, POINT position, double opacity,
-        bool hideWhenInactive)
+    /// <summary>Builds a command line that recreates the current window choice and all regions.</summary>
+    public static string BuildCommandLine(string? exePath, string windowTitle, IEnumerable<Region> regions)
     {
         // Under "dotnet run"/"dotnet app.dll" the process would be dotnet.exe; fall back to the plain name.
         string exe = string.IsNullOrEmpty(exePath) ||
@@ -192,11 +213,17 @@ public sealed class CliOptions
         var sb = new StringBuilder();
         sb.Append(exe.Contains(' ') ? $"\"{exe}\"" : exe);
         sb.Append(" --window ").Append(Quote(windowTitle));
-        sb.Append(string.Create(inv, $" --source {source.X},{source.Y},{source.W},{source.H}"));
-        sb.Append(" --scale ").Append(FormatScale(scale));
-        sb.Append(string.Create(inv, $" --position {position.X},{position.Y}"));
-        sb.Append(" --opacity ").Append(FormatOpacity(opacity));
-        if (hideWhenInactive) sb.Append(" --hide-when-inactive");
+
+        foreach (var r in regions)
+        {
+            sb.Append(" --region ").Append(Quote(r.Name));
+            sb.Append(string.Create(inv, $" --source {r.Source.X},{r.Source.Y},{r.Source.W},{r.Source.H}"));
+            sb.Append(" --scale ").Append(FormatScale(r.Scale));
+            sb.Append(string.Create(inv, $" --position {r.TargetX},{r.TargetY}"));
+            sb.Append(" --opacity ").Append(FormatOpacity(r.Opacity));
+            if (r.HideWhenInactive) sb.Append(" --hide-when-inactive");
+        }
+
         sb.Append(" --start");
         return sb.ToString();
     }
@@ -226,4 +253,15 @@ public sealed class CliOptions
         sb.Append('\\', backslashes * 2).Append('"');
         return sb.ToString();
     }
+}
+
+/// <summary>The settings given for one region on the command line. Anything left out keeps its default.</summary>
+public sealed class RegionSpec
+{
+    public string? Name { get; set; }
+    public PxRect? Source { get; set; }
+    public double? Scale { get; set; }
+    public POINT? Position { get; set; }
+    public double? Opacity { get; set; }
+    public bool HideWhenInactive { get; set; }
 }

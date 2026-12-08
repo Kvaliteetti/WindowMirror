@@ -81,6 +81,7 @@ public sealed class OverlayWindow : FrameWindowBase
     /// <summary>Edit mode shows the orange frame over the target; the target window itself always stays click-through.</summary>
     public override void SetEditing(bool editing)
     {
+        if (editing == _editMode) return;   // nothing to change (and no needless re-raising of the frame)
         _editMode = editing;
 
         if (!editing)

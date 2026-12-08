@@ -47,6 +47,31 @@
                   SelectionChanged="WindowCombo_SelectionChanged"/>
         <TextBlock x:Name="SourceInfo" Foreground="Gray" Margin="0,4,0,0" TextWrapping="Wrap"/>
 
+        <!-- Regions: each one is a source/target pair. The fields below edit the selected region. -->
+        <Grid Margin="0,12,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+
+            <TextBlock Text="Region" VerticalAlignment="Center" Margin="0,0,8,0"/>
+            <ComboBox x:Name="RegionCombo" Grid.Column="1" DisplayMemberPath="Name"
+                      SelectionChanged="RegionCombo_SelectionChanged"/>
+            <Button Grid.Column="2" Content="New" Margin="8,0,0,0" Click="NewRegion_Click"
+                    ToolTip="Add a region. It starts as a copy of the selected one."/>
+            <Button Grid.Column="3" Content="Rename" Margin="6,0,0,0" Click="RenameRegion_Click"
+                    ToolTip="Rename the selected region"/>
+            <Button x:Name="DeleteRegionButton" Grid.Column="4" Content="Delete" Margin="6,0,0,0" Click="DeleteRegion_Click"
+                    ToolTip="Delete the selected region (at least one region always remains)"/>
+        </Grid>
+
+        <!-- Edit mode: on its own line under the region list -->
+        <ToggleButton x:Name="EditToggle" Content="Edit mode" HorizontalAlignment="Left" Margin="0,8,0,0" Padding="10,4"
+                      Checked="EditToggle_Checked" Unchecked="EditToggle_Unchecked"/>
+
         <!-- Source region: X and Y in the first column, Width and Height in the second.
              The columns are shared with the target region below, so the two sections line up. -->
         <GroupBox Header="Source region (client-area pixels)" Margin="0,12,0,0" Padding="8">
@@ -172,8 +197,6 @@
 
             <StackPanel Orientation="Horizontal">
                 <Button x:Name="StartStopButton" Content="Start" MinWidth="64" Click="StartStop_Click"/>
-                <ToggleButton x:Name="EditToggle" Content="Edit mode" Margin="24,0,0,0" Padding="10,4"
-                              Checked="EditToggle_Checked" Unchecked="EditToggle_Unchecked"/>
                 <Button Content="Copy command" Margin="8,0,0,0" Click="CopyCommand_Click"
                         ToolTip="Copies a command line with the current settings to the clipboard"/>
             </StackPanel>

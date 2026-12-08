@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -12,16 +13,18 @@ public partial class MainWindow : Window
 
     private const int MaxTargetSize = 16384;   // sanity limit for the target width/height, in pixels
 
-    private readonly OverlayWindow _overlay = new();            // target (orange in edit mode)
-    private readonly SourceFrameWindow _sourceFrame = new();    // source region marker (blue, edit mode only)
+    private readonly ObservableCollection<Region> _regions = new();   // always at least one
+    private readonly SourceFrameWindow _sourceFrame = new();          // source region marker (blue, edit mode only)
     private readonly DispatcherTimer _monitor = new() { Interval = TimeSpan.FromMilliseconds(300) };
 
+    private Region? _active;           // the region whose values the fields currently show
     private IntPtr _ownHwnd;
     private IntPtr _sourceHwnd;
     private bool _mirroring;
     private bool _editing;
-    private bool _targetPosCustom;     // true once the target position was set by hand
-    private bool _settingTargetPos;    // true while the program itself writes the position fields
+    private bool _loadingFields;       // true while the program itself writes the fields (not the user)
+    private bool _settingTargetPos;    // true while the program itself writes the target position fields
+    private bool _changingRegions;     // true while the region list is being replaced (selection events are ignored)
     private bool _refreshing;          // true while the window list is being rebuilt (selection events are ignored)
     private bool _suppressAutoStart;   // true while the program itself changes the selected window (command line)
     private bool _needsStart;          // the source window is minimized: (re)start mirroring once it is restored
@@ -29,12 +32,14 @@ public partial class MainWindow : Window
     private IntPtr _foregroundHook;    // WinEvent hook: tells us at once when the active window changes
     private NativeMethods.WinEventDelegate? _foregroundProc;   // kept in a field so it isn't garbage-collected
 
+    /// <summary>The region selected in the drop-down.</summary>
+    private Region Current => (RegionCombo.SelectedItem as Region) ?? _regions[0];
+
     public MainWindow()
     {
         InitializeComponent();
 
         _monitor.Tick += Monitor_Tick;
-        _overlay.UserRectChanged += OverlayMoved;
         _sourceFrame.UserRectChanged += SourceFrameMoved;
         _sourceFrame.Bounds = () => TryGetSourceBounds(out var b) ? (PxRect?)b : null;   // keep the blue frame inside the source window
 
@@ -49,9 +54,23 @@ public partial class MainWindow : Window
         // source region. That default is only recalculated while nothing is mirrored: once mirroring is on, changing
         // the source region (typing or dragging its frame) never moves the target.
         foreach (var box in new[] { SrcX, SrcY, SrcW, SrcH })
-            box.TextChanged += (_, _) => { if (!_mirroring) UpdateDefaultTargetPosition(); };
+            box.TextChanged += (_, _) =>
+            {
+                if (_mirroring || _loadingFields) return;
+                if (TryReadRect(SrcX, SrcY, SrcW, SrcH, out var src)) UpdateDefaultTargetPosition(Current, src);
+            };
         foreach (var box in new[] { DstX, DstY })
-            box.TextChanged += (_, _) => { if (!_settingTargetPos) _targetPosCustom = true; };
+            box.TextChanged += (_, _) =>
+            {
+                if (!_settingTargetPos && !_loadingFields) Current.TargetPositionCustom = true;
+            };
+
+        // There is always at least one region.
+        var first = CreateRegion("Region 1");
+        _regions.Add(first);
+        RegionCombo.ItemsSource = _regions;
+        RegionCombo.SelectedItem = first;   // the selection handler loads its values into the fields
+        UpdateRegionButtons();
 
         Loaded += (_, _) =>
         {
@@ -69,9 +88,221 @@ public partial class MainWindow : Window
         {
             if (_foregroundHook != IntPtr.Zero) NativeMethods.UnhookWinEvent(_foregroundHook);
             _monitor.Stop();
-            _overlay.Close();
+            foreach (var r in _regions) r.Overlay.Close();
             _sourceFrame.Close();
         };
+    }
+
+    // ---------- Regions ----------
+
+    private Region CreateRegion(string name)
+    {
+        var region = new Region(name);
+        region.Overlay.UserRectChanged += r => OverlayMoved(region, r);
+        return region;
+    }
+
+    /// <summary>The first "Region N" name that no region uses yet.</summary>
+    private string NextRegionName()
+    {
+        for (int n = _regions.Count + 1; ; n++)
+        {
+            string name = $"Region {n}";
+            if (!_regions.Any(r => string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase))) return name;
+        }
+    }
+
+    private static string UniqueName(string wanted, IEnumerable<Region> existing)
+    {
+        var names = existing.Select(r => r.Name).ToList();
+        if (!names.Contains(wanted, StringComparer.OrdinalIgnoreCase)) return wanted;
+
+        for (int n = 2; ; n++)
+        {
+            string candidate = $"{wanted} ({n})";
+            if (!names.Contains(candidate, StringComparer.OrdinalIgnoreCase)) return candidate;
+        }
+    }
+
+    private void UpdateRegionButtons() => DeleteRegionButton.IsEnabled = _regions.Count > 1;
+
+    private void RegionCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_changingRegions || RegionCombo.SelectedItem is not Region next) return;
+
+        // Keep what was typed for the region we are leaving (ignored if it isn't valid).
+        if (_active is not null && _active != next && _regions.Contains(_active)) ReadFields(_active, out _);
+
+        _active = next;
+        LoadFields(next);
+        UpdateRegionButtons();
+
+        if (_editing) RefreshEditedRegion();   // edit mode follows the selected region
+    }
+
+    private void NewRegion_Click(object sender, RoutedEventArgs e)
+    {
+        var template = Current;
+        ReadFields(template, out _);   // take over what is typed first
+
+        // The new region starts as a copy of the selected one, with its target moved a little so it doesn't
+        // sit exactly on top of the original.
+        var region = CreateRegion(NextRegionName());
+        region.Source = template.Source;
+        region.Scale = template.Scale;
+        region.Opacity = template.Opacity;
+        region.HideWhenInactive = template.HideWhenInactive;
+        region.TargetX = template.TargetX + 40;
+        region.TargetY = template.TargetY + 40;
+        region.TargetPositionCustom = true;
+
+        _regions.Add(region);
+        RegionCombo.SelectedItem = region;   // the selection handler loads it (and follows it in edit mode)
+        UpdateRegionButtons();
+
+        if (_mirroring) ApplyAndReport();    // start the new target right away
+        else SetStatus($"Added \"{region.Name}\".");
+    }
+
+    private void RenameRegion_Click(object sender, RoutedEventArgs e)
+    {
+        var region = Current;
+        var dialog = new RenameWindow(region.Name,
+            name => _regions.Any(r => r != region && string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)))
+        {
+            Owner = this
+        };
+
+        if (dialog.ShowDialog() == true) region.Name = dialog.RegionName;
+    }
+
+    private void DeleteRegion_Click(object sender, RoutedEventArgs e)
+    {
+        if (_regions.Count <= 1) return;
+
+        var region = Current;
+        var answer = MessageBox.Show(this, $"Delete region \"{region.Name}\"?", "Delete region",
+            MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+        if (answer != MessageBoxResult.Yes) return;
+
+        int index = _regions.IndexOf(region);
+        var next = _regions[index == 0 ? 1 : index - 1];
+
+        RegionCombo.SelectedItem = next;   // switch first: the handler also moves edit mode to the other region
+        _regions.Remove(region);
+        region.Overlay.Close();
+        UpdateRegionButtons();
+        SetStatus($"Deleted \"{region.Name}\".");
+    }
+
+    /// <summary>Replaces all regions (used for the regions given on the command line).</summary>
+    private void ReplaceRegions(IReadOnlyList<RegionSpec> specs)
+    {
+        var created = new List<Region>();
+        foreach (var spec in specs)
+        {
+            var region = CreateRegion(UniqueName(spec.Name ?? $"Region {created.Count + 1}", created));
+            if (spec.Source is { } source) region.Source = source;
+            if (spec.Scale is { } scale) region.Scale = scale;
+            if (spec.Opacity is { } opacity) region.Opacity = opacity;
+            if (spec.Position is { } pos)
+            {
+                region.TargetX = pos.X;
+                region.TargetY = pos.Y;
+                region.TargetPositionCustom = true;
+            }
+            region.HideWhenInactive = spec.HideWhenInactive;
+            created.Add(region);
+        }
+
+        _changingRegions = true;
+        try
+        {
+            foreach (var old in _regions) old.Overlay.Close();
+            _regions.Clear();
+            foreach (var region in created) _regions.Add(region);
+        }
+        finally
+        {
+            _changingRegions = false;
+        }
+
+        _active = null;
+        RegionCombo.SelectedItem = created[0];   // loads its values into the fields
+        UpdateRegionButtons();
+    }
+
+    // ---------- Fields <-> region ----------
+
+    /// <summary>Shows a region's values in the fields.</summary>
+    private void LoadFields(Region r)
+    {
+        _loadingFields = true;
+        try
+        {
+            WriteRect(SrcX, SrcY, SrcW, SrcH, r.Source);
+            DstX.Text = r.TargetX.ToString();
+            DstY.Text = r.TargetY.ToString();
+            ScaleBox.Text = CliOptions.FormatScale(r.Scale);
+            OpacityBox.Text = CliOptions.FormatOpacity(r.Opacity);
+            HideWhenInactiveBox.IsChecked = r.HideWhenInactive;
+        }
+        finally
+        {
+            _loadingFields = false;
+        }
+    }
+
+    /// <summary>
+    /// Takes what is typed in the fields over into a region. Returns false (and changes nothing) if a field
+    /// doesn't hold a valid value.
+    /// </summary>
+    private bool ReadFields(Region r, out string error)
+    {
+        error = "";
+
+        if (!TryReadRect(SrcX, SrcY, SrcW, SrcH, out var src))
+        {
+            error = "Source: X, Y, Width and Height must be whole numbers (Width/Height > 0).";
+            return false;
+        }
+        if (!TryReadPoint(DstX, DstY, out var pos))
+        {
+            error = "Target: X and Y must be whole numbers.";
+            return false;
+        }
+        if (!CliOptions.TryParseScale(ScaleBox.Text, out double scale))
+        {
+            error = "Scale must be a number greater than 0 (for example 0.5, 1 or 1.5).";
+            return false;
+        }
+        if (!CliOptions.TryParseOpacity(OpacityBox.Text, out double opacity))
+        {
+            error = "Opacity must be a number from 0 to 100 (percent).";
+            return false;
+        }
+
+        r.Source = src;
+        r.TargetX = pos.X;
+        r.TargetY = pos.Y;
+        r.Scale = scale;
+        r.Opacity = opacity;
+        r.HideWhenInactive = HideWhenInactiveBox.IsChecked == true;
+        return true;
+    }
+
+    private void WritePositionFields(Region r)
+    {
+        _settingTargetPos = true;
+        try
+        {
+            DstX.Text = r.TargetX.ToString();
+            DstY.Text = r.TargetY.ToString();
+        }
+        finally
+        {
+            _settingTargetPos = false;
+        }
     }
 
     // ---------- Command line ----------
@@ -87,16 +318,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (opts.Source is { } s) WriteRect(SrcX, SrcY, SrcW, SrcH, s);
-        if (opts.Scale is { } scale) ScaleBox.Text = CliOptions.FormatScale(scale);
-        if (opts.Position is { } pos)
-        {
-            DstX.Text = pos.X.ToString();
-            DstY.Text = pos.Y.ToString();
-        }
-
-        if (opts.Opacity is { } opacity) OpacityBox.Text = CliOptions.FormatOpacity(opacity);
-        if (opts.HideWhenInactive) HideWhenInactiveBox.IsChecked = true;
+        if (opts.Regions.Count > 0) ReplaceRegions(opts.Regions);
 
         string? windowProblem = null;
         if (opts.Window is not null)
@@ -129,30 +351,28 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Default target position: just right of the source region on screen, top edges aligned.
+    /// Default target position of a region: just right of its source region on screen, top edges aligned.
     /// Applies only until the position has been set by hand.
     /// </summary>
-    private void UpdateDefaultTargetPosition()
+    private void UpdateDefaultTargetPosition(Region r, PxRect src)
     {
-        if (_targetPosCustom) return;
+        if (r.TargetPositionCustom) return;
         if (WindowCombo.SelectedItem is not WindowItem item) return;
         if (NativeMethods.IsIconic(item.Hwnd)) return;
-        if (!TryReadRect(SrcX, SrcY, SrcW, SrcH, out var src)) return;
 
         var origin = new POINT(0, 0);   // the source window's client-area origin, in screen pixels
         if (!NativeMethods.ClientToScreen(item.Hwnd, ref origin)) return;
 
         const int gap = 8;
-        _settingTargetPos = true;
-        try
-        {
-            DstX.Text = (origin.X + src.X + src.W + gap).ToString();
-            DstY.Text = (origin.Y + src.Y).ToString();
-        }
-        finally
-        {
-            _settingTargetPos = false;
-        }
+        r.TargetX = origin.X + src.X + src.W + gap;
+        r.TargetY = origin.Y + src.Y;
+        if (r == _active) WritePositionFields(r);
+    }
+
+    private void UpdateAllDefaultTargetPositions()
+    {
+        ReadFields(Current, out _);   // best effort: take over what is typed
+        foreach (var r in _regions) UpdateDefaultTargetPosition(r, r.Source);
     }
 
     private void CopyCommand_Click(object sender, RoutedEventArgs e)
@@ -162,29 +382,13 @@ public partial class MainWindow : Window
             SetStatus("Select a source window first.");
             return;
         }
-        if (!TryReadRect(SrcX, SrcY, SrcW, SrcH, out var src))
+        if (!ReadFields(Current, out var error))
         {
-            SetStatus("Fix the Source values first (whole numbers, Width/Height > 0).");
-            return;
-        }
-        if (!TryReadPoint(DstX, DstY, out var pos))
-        {
-            SetStatus("Target X and Y must be whole numbers.");
-            return;
-        }
-        if (!CliOptions.TryParseScale(ScaleBox.Text, out double scale))
-        {
-            SetStatus("Scale must be a number greater than 0 (for example 0.5, 1 or 1.5).");
-            return;
-        }
-        if (!CliOptions.TryParseOpacity(OpacityBox.Text, out double opacity))
-        {
-            SetStatus("Opacity must be a number from 0 to 100 (percent).");
+            SetStatus(error);
             return;
         }
 
-        string command = CliOptions.BuildCommandLine(Environment.ProcessPath, item.Title, src, scale, pos, opacity,
-            HideWhenInactiveBox.IsChecked == true);
+        string command = CliOptions.BuildCommandLine(Environment.ProcessPath, item.Title, _regions);
         CommandBox.Text = command;
         CommandBox.Visibility = Visibility.Visible;
 
@@ -207,13 +411,14 @@ public partial class MainWindow : Window
 
         NativeMethods.EnumWindows((h, _) =>
         {
-            if (h == _ownHwnd || h == _overlay.Handle || h == _sourceFrame.Handle) return true;
+            if (h == _ownHwnd || h == _sourceFrame.Handle) return true;
             if (!NativeMethods.IsWindowVisible(h)) return true;
 
             // Skip "cloaked" windows (e.g. suspended UWP apps, windows on other virtual desktops).
             if (NativeMethods.DwmGetWindowAttribute(h, NativeMethods.DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0
                 && cloaked != 0) return true;
 
+            // Our own target and frame windows have no title, so they never show up here.
             string title = NativeMethods.GetTitle(h);
             if (title.Length > 0) items.Add(new WindowItem(h, title));
             return true;
@@ -246,14 +451,14 @@ public partial class MainWindow : Window
         if (_refreshing) return;
 
         UpdateSourceInfo();
-        UpdateDefaultTargetPosition();   // a newly chosen window gets the default spot right of its source region
+        UpdateAllDefaultTargetPositions();   // a newly chosen window gets the default spots right of its source regions
 
         // Picking a window starts mirroring right away (and switches the mirror if another window was mirrored).
         if (!_suppressAutoStart && WindowCombo.SelectedItem is WindowItem item && (!_mirroring || item.Hwnd != _sourceHwnd))
             ApplyAndReport();
     }
 
-    /// <summary>Shows the selected window's client size and refreshes the default target position.</summary>
+    /// <summary>Shows the selected window's client size.</summary>
     private void UpdateSourceInfo()
     {
         if (WindowCombo.SelectedItem is not WindowItem item)
@@ -270,6 +475,7 @@ public partial class MainWindow : Window
 
     // ---------- Start / stop ----------
 
+    /// <summary>Starts (or updates) the mirror of every region. Nothing is started if any region is invalid.</summary>
     private bool TryStart(out string error)
     {
         error = "";
@@ -291,53 +497,46 @@ public partial class MainWindow : Window
             error = "Source window is minimized. Mirroring will start when it is restored.";
             return false;
         }
-        if (!TryReadRect(SrcX, SrcY, SrcW, SrcH, out var src))
-        {
-            error = "Source: X, Y, Width and Height must be whole numbers (Width/Height > 0).";
-            return false;
-        }
-        if (!_mirroring && !_targetPosCustom) UpdateDefaultTargetPosition();   // starting from idle: the source window may have moved since it was selected
 
-        if (!TryReadPoint(DstX, DstY, out var pos))
+        // Take over what is typed for the selected region; the other regions keep their stored values.
+        if (!ReadFields(Current, out error)) return false;
+
+        if (!_mirroring)
         {
-            error = "Target: X and Y must be whole numbers.";
-            return false;
-        }
-        if (!CliOptions.TryParseScale(ScaleBox.Text, out double scale))
-        {
-            error = "Scale must be a number greater than 0 (for example 0.5, 1 or 1.5).";
-            return false;
-        }
-        if (!CliOptions.TryParseOpacity(OpacityBox.Text, out double opacity))
-        {
-            error = "Opacity must be a number from 0 to 100 (percent).";
-            return false;
-        }
-        if (src.W * scale > MaxTargetSize || src.H * scale > MaxTargetSize)
-        {
-            error = $"The target would be larger than {MaxTargetSize} px. Use a smaller scale.";
-            return false;
+            // Starting from idle: the source window may have moved since it was selected.
+            foreach (var r in _regions) UpdateDefaultTargetPosition(r, r.Source);
         }
 
-        if (NativeMethods.GetClientRect(item.Hwnd, out var c))
+        // Check every region before starting anything, so a bad region never leaves a half-started mirror.
+        bool haveClient = NativeMethods.GetClientRect(item.Hwnd, out var c);
+        int cw = c.Right - c.Left, ch = c.Bottom - c.Top;
+        foreach (var r in _regions)
         {
-            int cw = c.Right - c.Left, ch = c.Bottom - c.Top;
-            if (src.X < 0 || src.Y < 0 || src.X + src.W > cw || src.Y + src.H > ch)
+            if (r.Source.W * r.Scale > MaxTargetSize || r.Source.H * r.Scale > MaxTargetSize)
             {
-                error = $"Source region falls outside the window's client area ({cw} × {ch} px).";
+                error = $"Region \"{r.Name}\": the target would be larger than {MaxTargetSize} px. Use a smaller scale.";
+                return false;
+            }
+            if (haveClient && (r.Source.X < 0 || r.Source.Y < 0 || r.Source.X + r.Source.W > cw || r.Source.Y + r.Source.H > ch))
+            {
+                error = $"Region \"{r.Name}\": the source region falls outside the window's client area ({cw} × {ch} px).";
                 return false;
             }
         }
 
         _sourceHwnd = item.Hwnd;
-        _overlay.SetVisible(ShouldShowTarget(item.Hwnd));   // decided before placing it, so it never flashes
-        _overlay.SetOpacity(opacity);
-        int hr = _overlay.Start(_sourceHwnd, src, TargetRect(pos, src, scale));
-        if (hr != 0)
+        foreach (var r in _regions)
         {
-            StopMirroring();
-            error = $"DWM call failed (HRESULT 0x{hr:X8}).";
-            return false;
+            r.Overlay.SetVisible(ShouldShowTarget(r, item.Hwnd));   // decided before placing it, so it never flashes
+            r.Overlay.SetOpacity(r.Opacity);
+
+            int hr = r.Overlay.Start(_sourceHwnd, r.Source, TargetRect(r));
+            if (hr != 0)
+            {
+                StopMirroring();
+                error = $"DWM call failed (HRESULT 0x{hr:X8}) for region \"{r.Name}\".";
+                return false;
+            }
         }
 
         _mirroring = true;
@@ -373,7 +572,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (_editing) SyncSourceFrame(force: true);   // re-place the frames from the typed values
+        if (_editing) RefreshEditedRegion();   // re-place the frames from the typed values
         SetStatus(_editing
             ? "Applied. Edit mode is on."
             : "Mirroring. Edit a value and press Enter (or click elsewhere) to apply it.");
@@ -392,7 +591,7 @@ public partial class MainWindow : Window
         _monitor.Stop();
 
         if (EditToggle.IsChecked == true) EditToggle.IsChecked = false;   // leaves edit mode (hides frames)
-        _overlay.Clear();
+        foreach (var r in _regions) r.Overlay.Clear();
         _sourceFrame.Hide();
         UpdateStartStopButton();
     }
@@ -408,7 +607,7 @@ public partial class MainWindow : Window
 
         bool minimized = NativeMethods.IsIconic(_sourceHwnd);
 
-        // Hide the target while the source is minimized (or inactive, if that option is on).
+        // Hide the targets while the source is minimized (or inactive, if that option is on).
         UpdateTargetVisibility();
 
         if (minimized)
@@ -457,12 +656,14 @@ public partial class MainWindow : Window
         return new PxRect(pos.X, pos.Y, w, h);
     }
 
+    private static PxRect TargetRect(Region r) => TargetRect(new POINT(r.TargetX, r.TargetY), r.Source, r.Scale);
+
     // ---------- Edit mode ----------
 
     private void EditToggle_Checked(object sender, RoutedEventArgs e)
     {
-        // Entering edit mode (re)starts mirroring from the current values so both frames can be shown.
-        // Edit mode always shows the target, even with "Hide when window is inactive" on.
+        // Entering edit mode (re)starts mirroring from the current values so the frames can be shown.
+        // Edit mode shows every target, even with "Hide when window is inactive" on.
         _editing = true;
         if (!TryStart(out var error))
         {
@@ -476,12 +677,11 @@ public partial class MainWindow : Window
         Topmost = true;
         FrameWindowBase.StackBelow = _ownHwnd;
 
-        _overlay.SetEditing(true);
-        _sourceFrame.SetEditing(true);
-        SyncSourceFrame(force: true);
+        RefreshEditedRegion();
 
         SetStatus("Edit mode: orange frame = target, blue frame = source. Drag the middle to move, " +
-                  "drag edges or corners to resize. Resizing the target changes Scale.");
+                  "drag edges or corners to resize. Resizing the target changes Scale. " +
+                  "Only the selected region has frames; pick another one in the Region list to edit it.");
     }
 
     private void EditToggle_Unchecked(object sender, RoutedEventArgs e)
@@ -493,51 +693,78 @@ public partial class MainWindow : Window
         FrameWindowBase.StackBelow = IntPtr.Zero;
         Topmost = false;
 
-        _overlay.SetEditing(false);
+        foreach (var r in _regions) r.Overlay.SetEditing(false);
         _sourceFrame.SetEditing(false);
         _sourceFrame.Hide();
-        UpdateTargetVisibility();   // may hide the target again ("Hide when window is inactive")
-        SetStatus("Edit mode off. The target is click-through again.");
+        UpdateTargetVisibility();   // the visibility options apply again ("Hide when window is inactive")
+        SetStatus("Edit mode off. The targets are click-through again.");
     }
 
-    /// <summary>Target frame moved or resized → update the X/Y fields and, if its size changed, Scale.</summary>
-    private void OverlayMoved(PxRect r)
+    /// <summary>
+    /// In edit mode every region's target stays visible, but only the selected region gets the frames: its target
+    /// the orange one, and its source region the blue one. The other targets keep mirroring, click-through.
+    /// </summary>
+    private void RefreshEditedRegion()
     {
-        DstX.Text = r.X.ToString();
-        DstY.Text = r.Y.ToString();
+        UpdateTargetVisibility();
 
-        if (TryReadRect(SrcX, SrcY, SrcW, SrcH, out var src))
+        var current = Current;
+        foreach (var r in _regions)
+            if (r != current) r.Overlay.SetEditing(false);
+
+        current.Overlay.SetEditing(true);
+        _sourceFrame.SetEditing(true);
+        SyncSourceFrame(force: true);
+    }
+
+    /// <summary>A target frame was moved or resized → remember its position and, if its size changed, Scale.</summary>
+    private void OverlayMoved(Region region, PxRect r)
+    {
+        region.TargetX = r.X;
+        region.TargetY = r.Y;
+        region.TargetPositionCustom = true;
+
+        // The frame resizes uniformly, so its width alone gives the new scale.
+        // (Skipped for a plain move, so rounding doesn't nudge the stored value.)
+        if (TargetSize(region.Source, region.Scale) != (r.W, r.H))
+            region.Scale = (double)r.W / region.Source.W;
+
+        if (region == Current)
         {
-            bool hasScale = CliOptions.TryParseScale(ScaleBox.Text, out double current);
-
-            // The frame resizes uniformly, so its width alone gives the new scale.
-            // (Skipped for a plain move, so rounding doesn't nudge the typed value.)
-            if (!hasScale || TargetSize(src, current) != (r.W, r.H))
-                ScaleBox.Text = CliOptions.FormatScale((double)r.W / src.W);
+            _loadingFields = true;
+            try
+            {
+                DstX.Text = region.TargetX.ToString();
+                DstY.Text = region.TargetY.ToString();
+                ScaleBox.Text = CliOptions.FormatScale(region.Scale);
+            }
+            finally
+            {
+                _loadingFields = false;
+            }
         }
     }
 
-    /// <summary>Source frame dragged/resized → update the Source fields; the target follows its size.</summary>
+    /// <summary>The source frame was dragged/resized → update the selected region's source; its target follows the size.</summary>
     private void SourceFrameMoved(PxRect r)
     {
         if (!TryGetSourceBounds(out var b)) return;
 
+        var region = Current;
         var src = new PxRect(r.X - b.X, r.Y - b.Y, r.W, r.H);
-        WriteRect(SrcX, SrcY, SrcW, SrcH, src);
+        region.Source = src;
 
-        if (CliOptions.TryParseScale(ScaleBox.Text, out double scale))
-        {
-            // Only the size of the target follows the source region; its position stays where it is.
-            var current = _overlay.CurrentRect;
-            _overlay.SetRegions(src, TargetRect(new POINT(current.X, current.Y), src, scale));
-        }
-        else
-        {
-            _overlay.SetSourceRegion(src);
-        }
+        _loadingFields = true;
+        try { WriteRect(SrcX, SrcY, SrcW, SrcH, src); }
+        finally { _loadingFields = false; }
+
+        // Only the size of the target follows the source region; its position stays where it is.
+        double scale = CliOptions.TryParseScale(ScaleBox.Text, out double typed) ? typed : region.Scale;
+        var current = region.Overlay.CurrentRect;
+        region.Overlay.SetRegions(src, TargetRect(new POINT(current.X, current.Y), src, scale));
     }
 
-    /// <summary>Places the blue frame over the source window according to the Source fields.</summary>
+    /// <summary>Places the blue frame over the source window according to the selected region.</summary>
     private void SyncSourceFrame(bool force)
     {
         if (!_editing || !_mirroring) return;
@@ -548,7 +775,8 @@ public partial class MainWindow : Window
             return;
         }
         if (_sourceFrame.IsDragging) return;
-        if (!TryReadRect(SrcX, SrcY, SrcW, SrcH, out var src)) return;
+
+        var src = TryReadRect(SrcX, SrcY, SrcW, SrcH, out var typed) ? typed : Current.Source;
         if (!TryGetSourceBounds(out var b)) return;
 
         var want = new PxRect(b.X + src.X, b.Y + src.Y, src.W, src.H);
@@ -574,20 +802,28 @@ public partial class MainWindow : Window
 
     // ---------- "Hide when window is inactive" ----------
 
-    private void HideWhenInactive_Changed(object sender, RoutedEventArgs e) => UpdateTargetVisibility();
+    private void HideWhenInactive_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_loadingFields) return;
 
-    /// <summary>Applies the visibility rules to a running mirror: minimized or (optionally) inactive source hides the target.</summary>
+        Current.HideWhenInactive = HideWhenInactiveBox.IsChecked == true;
+        UpdateTargetVisibility();
+    }
+
+    /// <summary>Applies the visibility rules to every target of a running mirror.</summary>
     private void UpdateTargetVisibility()
     {
         if (!_mirroring) return;
-        _overlay.SetVisible(ShouldShowTarget(_sourceHwnd));
+
+        foreach (var r in _regions)
+            r.Overlay.SetVisible(ShouldShowTarget(r, _sourceHwnd));
     }
 
-    private bool ShouldShowTarget(IntPtr source)
+    private bool ShouldShowTarget(Region region, IntPtr source)
     {
         if (NativeMethods.IsIconic(source)) return false;   // a minimized window has nothing to show
-        if (_editing) return true;                           // edit mode always shows the target
-        return HideWhenInactiveBox.IsChecked != true || IsActiveWindow(source);
+        if (_editing) return true;   // edit mode shows every target; only the selected region gets the frames
+        return !region.HideWhenInactive || IsActiveWindow(source);
     }
 
     /// <summary>True if <paramref name="window"/> is the foreground window, or the foreground window belongs to it (a dialog, say).</summary>
