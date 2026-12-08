@@ -29,6 +29,7 @@ public partial class MainWindow : Window
     private bool _suppressAutoStart;   // true while the program itself changes the selected window (command line)
     private bool _needsStart;          // the source window is minimized: (re)start mirroring once it is restored
     private int _startAttempts;        // failed restart attempts after a restore
+    private string _startNote = "";    // remarks from the last start, e.g. a source region that is partly outside the window
     private IntPtr _foregroundHook;    // WinEvent hook: tells us at once when the active window changes
     private NativeMethods.WinEventDelegate? _foregroundProc;   // kept in a field so it isn't garbage-collected
 
@@ -525,8 +526,11 @@ public partial class MainWindow : Window
         }
 
         // Check every region before starting anything, so a bad region never leaves a half-started mirror.
+        // A source region that reaches outside the window is not an error: only the part inside is shown and the
+        // rest of the target stays black. It is just mentioned in the status line.
         bool haveClient = NativeMethods.GetClientRect(item.Hwnd, out var c);
-        int cw = c.Right - c.Left, ch = c.Bottom - c.Top;
+        var client = new PxRect(0, 0, c.Right - c.Left, c.Bottom - c.Top);
+        var notes = new List<string>();
         foreach (var r in _regions)
         {
             if (r.Source.W * r.Scale > MaxTargetSize || r.Source.H * r.Scale > MaxTargetSize)
@@ -534,12 +538,15 @@ public partial class MainWindow : Window
                 error = $"Region \"{r.Name}\": the target would be larger than {MaxTargetSize} px. Use a smaller scale.";
                 return false;
             }
-            if (haveClient && (r.Source.X < 0 || r.Source.Y < 0 || r.Source.X + r.Source.W > cw || r.Source.Y + r.Source.H > ch))
-            {
-                error = $"Region \"{r.Name}\": the source region falls outside the window's client area ({cw} × {ch} px).";
-                return false;
-            }
+
+            if (!haveClient) continue;
+            var visible = r.Source.Intersect(client);
+            if (visible.IsEmpty)
+                notes.Add($"Region \"{r.Name}\": the source region is outside the window.");
+            else if (visible != r.Source)
+                notes.Add($"Region \"{r.Name}\": part of the source region is outside the window, so that part is black.");
         }
+        _startNote = string.Join(" ", notes);
 
         _sourceHwnd = item.Hwnd;
         foreach (var r in _regions)
@@ -590,9 +597,9 @@ public partial class MainWindow : Window
         }
 
         if (_editing) RefreshEditedRegion();   // re-place the frames from the typed values
-        SetStatus(_editing
+        SetStatus(WithNote(_editing
             ? "Applied. Edit mode is on."
-            : "Mirroring. Edit a value and press Enter (or click elsewhere) to apply it.");
+            : "Mirroring. Edit a value and press Enter (or click elsewhere) to apply it."));
     }
 
     /// <summary>Applies typed values right away when Enter is pressed or a field loses focus, if mirroring is running.</summary>
@@ -627,6 +634,10 @@ public partial class MainWindow : Window
         // Hide the targets while the source is minimized (or inactive, if that option is on).
         UpdateTargetVisibility();
 
+        // If the source window was resized, show again whatever part of each region is now inside it.
+        if (_mirroring && !minimized)
+            foreach (var r in _regions) r.Overlay.RefreshIfSourceResized();
+
         if (minimized)
         {
             if (!_needsStart)
@@ -643,9 +654,9 @@ public partial class MainWindow : Window
             // animating, so a few failed attempts are tolerated before giving up.
             if (TryStart(out var error))
             {
-                SetStatus(_editing
+                SetStatus(WithNote(_editing
                     ? "Source window restored. Edit mode is on."
-                    : "Source window restored. Mirroring started.");
+                    : "Source window restored. Mirroring started."));
             }
             else if (!_needsStart || ++_startAttempts >= 8)   // gave up, or TryStart stopped everything
             {
@@ -696,9 +707,9 @@ public partial class MainWindow : Window
 
         RefreshEditedRegion();
 
-        SetStatus("Edit mode: orange frame = target, blue frame = source. Drag the middle to move, " +
+        SetStatus(WithNote("Edit mode: orange frame = target, blue frame = source. Drag the middle to move, " +
                   "drag edges or corners to resize. Resizing the target changes Scale. " +
-                  "Only the selected region has frames; click another region's target, or pick it in the Region list, to edit it.");
+                  "Only the selected region has frames; click another region's target, or pick it in the Region list, to edit it."));
     }
 
     private void EditToggle_Unchecked(object sender, RoutedEventArgs e)
@@ -974,4 +985,7 @@ public partial class MainWindow : Window
     }
 
     private void SetStatus(string text) => StatusText.Text = text;
+
+    /// <summary>Adds the remarks of the last start (regions reaching outside the window) to a status message.</summary>
+    private string WithNote(string status) => _startNote.Length == 0 ? status : $"{status} {_startNote}";
 }

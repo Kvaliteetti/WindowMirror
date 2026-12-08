@@ -4,7 +4,20 @@ using System.Text;
 namespace WindowMirror;
 
 /// <summary>Integer rectangle: position (X, Y) and size (W, H), in pixels.</summary>
-public readonly record struct PxRect(int X, int Y, int W, int H);
+public readonly record struct PxRect(int X, int Y, int W, int H)
+{
+    public int Right => X + W;
+    public int Bottom => Y + H;
+    public bool IsEmpty => W <= 0 || H <= 0;
+
+    /// <summary>The part this rectangle has in common with <paramref name="other"/> (empty if there is none).</summary>
+    public PxRect Intersect(PxRect other)
+    {
+        int left = Math.Max(X, other.X), top = Math.Max(Y, other.Y);
+        int right = Math.Min(Right, other.Right), bottom = Math.Min(Bottom, other.Bottom);
+        return right > left && bottom > top ? new PxRect(left, top, right - left, bottom - top) : new PxRect(left, top, 0, 0);
+    }
+}
 
 [StructLayout(LayoutKind.Sequential)]
 public struct RECT
