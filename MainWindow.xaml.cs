@@ -597,9 +597,6 @@ public partial class MainWindow : Window
         }
 
         if (_editing) RefreshEditedRegion();   // re-place the frames from the typed values
-        SetStatus(WithNote(_editing
-            ? "Applied. Edit mode is on."
-            : "Mirroring. Edit a value and press Enter (or click elsewhere) to apply it."));
     }
 
     /// <summary>Applies typed values right away when Enter is pressed or a field loses focus, if mirroring is running.</summary>
@@ -654,9 +651,7 @@ public partial class MainWindow : Window
             // animating, so a few failed attempts are tolerated before giving up.
             if (TryStart(out var error))
             {
-                SetStatus(WithNote(_editing
-                    ? "Source window restored. Edit mode is on."
-                    : "Source window restored. Mirroring started."));
+                SetStatus("Source window restored.");
             }
             else if (!_needsStart || ++_startAttempts >= 8)   // gave up, or TryStart stopped everything
             {
@@ -707,9 +702,8 @@ public partial class MainWindow : Window
 
         RefreshEditedRegion();
 
-        SetStatus(WithNote("Edit mode: orange frame = target, blue frame = source. Drag the middle to move, " +
-                  "drag edges or corners to resize. Resizing the target changes Scale. " +
-                  "Only the selected region has frames; click another region's target, or pick it in the Region list, to edit it."));
+        SetStatus(WithNote("Edit mode: orange frame = target, blue frame = source. " +
+                  "Drag the middle to move, drag edges or corners to resize. "));
     }
 
     private void EditToggle_Unchecked(object sender, RoutedEventArgs e)
