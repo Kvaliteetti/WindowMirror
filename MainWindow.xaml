@@ -58,7 +58,7 @@
                     SelectionChanged="WindowCombo_SelectionChanged"/>    
     
             <!-- Edit mode button-->
-            <ToggleButton x:Name="EditToggle" Grid.Row="0" Grid.Column="2" Grid.RowSpan="2" Content="Edit mode" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Margin="8,0,0,0" Padding="10,10"
+            <ToggleButton x:Name="EditToggle" Grid.Row="0" Grid.Column="1" Grid.RowSpan="2" Content="Edit mode" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Margin="8,0,0,0" Padding="10,10"
                       Checked="EditToggle_Checked" Unchecked="EditToggle_Unchecked"/>    
         </Grid>
 
