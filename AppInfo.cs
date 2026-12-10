@@ -15,7 +15,10 @@ public static class AppInfo
         get
         {
             var v = Assembly.GetExecutingAssembly().GetName().Version;
-            return v is null ? "unknown" : $"{v.Major}.{v.Minor}.{v.Build}";
+            if (v is null) return "unknown";
+
+            // "1.1" rather than "1.1.0": the third number is only shown when it isn't zero.
+            return v.Build > 0 ? $"{v.Major}.{v.Minor}.{v.Build}" : $"{v.Major}.{v.Minor}";
         }
     }
 }
