@@ -11,6 +11,9 @@ public sealed class CliOptions
     public const double MaxOpacity = 100;
 
     public string? Window { get; private set; }
+    /// <summary>The settings from a packed -p code, or null if there was none.</summary>
+    public PackedSettings? Packed { get; private set; }
+
     /// <summary>The regions given on the command line (empty if none were).</summary>
     public List<RegionSpec> Regions { get; } = new();
     public bool Start { get; private set; }
@@ -20,6 +23,7 @@ public sealed class CliOptions
 
     public const string Usage =
         "Usage: WindowMirror.exe [options]\n\n" +
+        "  -p CODE            All settings in one short code, as made by Copy command. Starts mirroring.\n" +
         "  --window \"title\"   Source window: its exact title, or part of it (case-insensitive)\n" +
         "  --region \"name\"    Start a new region. The options below apply to it until the next --region.\n" +
         "                     Options given before the first --region apply to a first region.\n" +
@@ -70,6 +74,16 @@ public sealed class CliOptions
 
             switch (name.ToLowerInvariant())
             {
+                case "-p":
+                case "--packed":
+                {
+                    string? code = Value();
+                    if (string.IsNullOrWhiteSpace(code)) o.Errors.Add("-p needs a code.");
+                    else if (PackedSettings.TryDecode(code, out var packed, out var packedError)) o.Packed = packed;
+                    else o.Errors.Add(packedError);
+                    break;
+                }
+
                 case "--window":
                     o.Window = Value();
                     if (string.IsNullOrWhiteSpace(o.Window))
@@ -132,6 +146,8 @@ public sealed class CliOptions
                     break;
             }
         }
+
+        if (o.Packed is not null) o.Start = true;   // a packed code is what a shortcut runs: it starts mirroring
 
         return o;
     }
@@ -200,7 +216,22 @@ public sealed class CliOptions
 
     // ---------- Building a command line from the current settings ----------
 
-    /// <summary>Builds a command line that recreates the current window choice and all regions.</summary>
+    /// <summary>
+    /// The shortest command line: the program plus one packed code that holds the source window and all regions.
+    /// (A shortcut's Target field only holds about 260 characters, the program's path included.)
+    /// </summary>
+    public static string BuildPackedCommandLine(string? exePath, WindowSelector window, IEnumerable<Region> regions)
+    {
+        string exe = string.IsNullOrEmpty(exePath) ||
+                     Path.GetFileName(exePath).Equals("dotnet.exe", StringComparison.OrdinalIgnoreCase)
+            ? "WindowMirror.exe"
+            : exePath;
+
+        string code = PackedSettings.Encode(window, regions.ToList());
+        return $"{(exe.Contains(' ') ? $"\"{exe}\"" : exe)} -p {code}";
+    }
+
+    /// <summary>Builds a long, readable command line that recreates the current window choice and all regions.</summary>
     public static string BuildCommandLine(string? exePath, string windowTitle, IEnumerable<Region> regions)
     {
         // Under "dotnet run"/"dotnet app.dll" the process would be dotnet.exe; fall back to the plain name.

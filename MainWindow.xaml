@@ -211,7 +211,7 @@
             <StackPanel Orientation="Horizontal">
                 <Button x:Name="StartStopButton" Content="Start" MinWidth="64" Click="StartStop_Click"/>
                 <Button Content="Copy command" Margin="8,0,0,0" Click="CopyCommand_Click"
-                        ToolTip="Copies a command line with the current settings to the clipboard"/>
+                        ToolTip="Copies a short command line with all settings to the clipboard (hold Shift for the long, readable form)"/>
             </StackPanel>
 
             <Button Grid.Column="1" Content="About" Click="About_Click"/>

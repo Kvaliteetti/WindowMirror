@@ -9,7 +9,7 @@ namespace WindowMirror;
 
 public partial class MainWindow : Window
 {
-    private sealed record WindowItem(IntPtr Hwnd, string Title);
+    private sealed record WindowItem(IntPtr Hwnd, string Title, string Process, int ZOrder);   // ZOrder: 0 = in front
 
     private const int MaxTargetSize = 16384;   // sanity limit for the target width/height, in pixels
 
@@ -332,23 +332,34 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (opts.Regions.Count > 0) ReplaceRegions(opts.Regions);
+        // Regions given one by one win over those inside a packed -p code.
+        var specs = opts.Regions.Count > 0 ? opts.Regions : opts.Packed?.Regions;
+        if (specs is { Count: > 0 }) ReplaceRegions(specs);
 
+        // The window: --window (exact title, else part of it) wins over the one inside a packed code.
         string? windowProblem = null;
+        var items = (IEnumerable<WindowItem>)WindowCombo.ItemsSource;
+        WindowItem? match = null;
         if (opts.Window is not null)
         {
-            var items = (IEnumerable<WindowItem>)WindowCombo.ItemsSource;
-            var match =
+            match =
                 items.FirstOrDefault(i => string.Equals(i.Title, opts.Window, StringComparison.OrdinalIgnoreCase)) ??
                 items.FirstOrDefault(i => i.Title.Contains(opts.Window, StringComparison.OrdinalIgnoreCase));
 
             if (match is null) windowProblem = $"No open window matches \"{opts.Window}\".";
-            else
-            {
-                _suppressAutoStart = true;   // selecting the window must not start mirroring unless --start/--edit says so
-                try { WindowCombo.SelectedItem = match; }
-                finally { _suppressAutoStart = false; }
-            }
+        }
+        else if (opts.Packed is { Window.IsEmpty: false } packed)
+        {
+            match = packed.Window.Resolve(items, i => i.Title, i => i.Process, i => i.ZOrder);
+
+            if (match is null) windowProblem = $"No open window matches {packed.Window.Describe()}.";
+        }
+
+        if (match is not null)
+        {
+            _suppressAutoStart = true;   // selecting the window must not start mirroring unless --start/--edit/-p says so
+            try { WindowCombo.SelectedItem = match; }
+            finally { _suppressAutoStart = false; }
         }
 
         // Problems are reported and block auto-start; values that were valid are still filled in.
@@ -391,6 +402,8 @@ public partial class MainWindow : Window
 
     private void CopyCommand_Click(object sender, RoutedEventArgs e)
     {
+        RefreshWindows();   // the other windows are needed to tell this one apart, so make the list current
+
         if (WindowCombo.SelectedItem is not WindowItem item)
         {
             SetStatus("Select a source window first.");
@@ -402,14 +415,19 @@ public partial class MainWindow : Window
             return;
         }
 
-        string command = CliOptions.BuildCommandLine(Environment.ProcessPath, item.Title, _regions);
+        // A shortcut's Target field holds only about 260 characters, so the short packed form is the default.
+        // Holding Shift gives the long form with every option written out.
+        string command = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)
+            ? CliOptions.BuildCommandLine(Environment.ProcessPath, item.Title, _regions)
+            : CliOptions.BuildPackedCommandLine(Environment.ProcessPath, SelectorFor(item), _regions);
         CommandBox.Text = command;
         CommandBox.Visibility = Visibility.Visible;
 
         try
         {
             Clipboard.SetText(command);
-            SetStatus("Command copied to the clipboard. Paste it into a terminal or the Win+R dialog.");
+            SetStatus($"Command copied to the clipboard ({command.Length} characters)." +
+                      (command.Length > 259 ? " That is more than a shortcut's Target field holds (about 260)." : ""));
         }
         catch (Exception)
         {
@@ -417,11 +435,27 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// The shortest description of a window that still finds it again: its program, plus a part of its title if the
+    /// program has several windows.
+    /// </summary>
+    private WindowSelector SelectorFor(WindowItem item)
+    {
+        var others = ((IEnumerable<WindowItem>)WindowCombo.ItemsSource)
+            .Where(i => i.Hwnd != item.Hwnd)
+            .Select(i => (i.Title, i.Process))
+            .ToList();
+
+        return WindowSelector.For(item.Title, item.Process, others);
+    }
+
     // ---------- Source window list ----------
 
     private void RefreshWindows()
     {
         var items = new List<WindowItem>();
+        var programs = new Dictionary<uint, string>();   // process ID -> program name, looked up once per program
+        int zOrder = 0;                                   // EnumWindows lists the windows front to back
 
         NativeMethods.EnumWindows((h, _) =>
         {
@@ -434,7 +468,7 @@ public partial class MainWindow : Window
 
             // Our own target and frame windows have no title, so they never show up here.
             string title = NativeMethods.GetTitle(h);
-            if (title.Length > 0) items.Add(new WindowItem(h, title));
+            if (title.Length > 0) items.Add(new WindowItem(h, title, ProgramNameOf(h, programs), zOrder++));
             return true;
         }, IntPtr.Zero);
 
@@ -455,6 +489,28 @@ public partial class MainWindow : Window
         }
 
         UpdateSourceInfo();
+    }
+
+    /// <summary>The name of the program a window belongs to, without ".exe" (empty if it can't be read).</summary>
+    private static string ProgramNameOf(IntPtr window, Dictionary<uint, string> cache)
+    {
+        NativeMethods.GetWindowThreadProcessId(window, out uint processId);
+        if (processId == 0) return "";
+        if (cache.TryGetValue(processId, out var known)) return known;
+
+        string name;
+        try
+        {
+            using var process = System.Diagnostics.Process.GetProcessById((int)processId);
+            name = process.ProcessName;
+        }
+        catch (Exception)
+        {
+            name = "";   // the program ended meanwhile, or can't be inspected
+        }
+
+        cache[processId] = name;
+        return name;
     }
 
     /// <summary>The window list is rebuilt every time the dropdown is opened, so it is always current.</summary>
