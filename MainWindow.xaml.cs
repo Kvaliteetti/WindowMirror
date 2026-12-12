@@ -336,13 +336,18 @@ public partial class MainWindow : Window
         var specs = opts.Regions.Count > 0 ? opts.Regions : opts.Packed?.Regions;
         if (specs is { Count: > 0 }) ReplaceRegions(specs);
 
-        // The window: --window (exact title, else part of it) wins over the one inside a packed code.
+        // The window: --window wins over the one inside a packed code.
         string? windowProblem = null;
         var items = (IEnumerable<WindowItem>)WindowCombo.ItemsSource;
         WindowItem? match = null;
         if (opts.Window is not null)
         {
-            match =
+            // The name of the program first ("notepad" or "notepad.exe"): its front-most window is used.
+            string program = opts.Window.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? opts.Window[..^4] : opts.Window;
+            match = new WindowSelector { Process = program }.Resolve(items, i => i.Title, i => i.Process, i => i.ZOrder);
+
+            // Older commands name the window by its title instead: the exact title, else a part of it.
+            match ??=
                 items.FirstOrDefault(i => string.Equals(i.Title, opts.Window, StringComparison.OrdinalIgnoreCase)) ??
                 items.FirstOrDefault(i => i.Title.Contains(opts.Window, StringComparison.OrdinalIgnoreCase));
 
@@ -418,7 +423,7 @@ public partial class MainWindow : Window
         // A shortcut's Target field holds only about 260 characters, so the short packed form is the default.
         // Holding Shift gives the long form with every option written out.
         string command = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)
-            ? CliOptions.BuildCommandLine(Environment.ProcessPath, item.Title, _regions)
+            ? CliOptions.BuildCommandLine(Environment.ProcessPath, SelectorFor(item), _regions)
             : CliOptions.BuildPackedCommandLine(Environment.ProcessPath, SelectorFor(item), _regions);
         CommandBox.Text = command;
         CommandBox.Visibility = Visibility.Visible;

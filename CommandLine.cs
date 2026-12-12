@@ -24,7 +24,8 @@ public sealed class CliOptions
     public const string Usage =
         "Usage: WindowMirror.exe [options]\n\n" +
         "  -p CODE            All settings in one short code, as made by Copy command. Starts mirroring.\n" +
-        "  --window \"title\"   Source window: its exact title, or part of it (case-insensitive)\n" +
+        "  --window NAME      Source window: the name of its program, such as notepad (the front-most window of\n" +
+        "                     that program is used). The window's title, or part of it, also works.\n" +
         "  --region \"name\"    Start a new region. The options below apply to it until the next --region.\n" +
         "                     Options given before the first --region apply to a first region.\n" +
         "  --source X,Y,W,H   Region of the source window's client area to mirror (pixels)\n" +
@@ -232,7 +233,7 @@ public sealed class CliOptions
     }
 
     /// <summary>Builds a long, readable command line that recreates the current window choice and all regions.</summary>
-    public static string BuildCommandLine(string? exePath, string windowTitle, IEnumerable<Region> regions)
+    public static string BuildCommandLine(string? exePath, WindowSelector window, IEnumerable<Region> regions)
     {
         // Under "dotnet run"/"dotnet app.dll" the process would be dotnet.exe; fall back to the plain name.
         string exe = string.IsNullOrEmpty(exePath) ||
@@ -243,7 +244,7 @@ public sealed class CliOptions
         var inv = CultureInfo.InvariantCulture;
         var sb = new StringBuilder();
         sb.Append(exe.Contains(' ') ? $"\"{exe}\"" : exe);
-        sb.Append(" --window ").Append(Quote(windowTitle));
+        sb.Append(" --window ").Append(QuoteIfNeeded(window.Process ?? window.Title ?? ""));
 
         foreach (var r in regions)
         {
@@ -258,6 +259,10 @@ public sealed class CliOptions
         sb.Append(" --start");
         return sb.ToString();
     }
+
+    /// <summary>Quotes an argument only if it needs it (it is empty or contains a space or a quote).</summary>
+    private static string QuoteIfNeeded(string s) =>
+        s.Length > 0 && s.IndexOfAny(new[] { ' ', '\t', '"' }) < 0 ? s : Quote(s);
 
     /// <summary>Quotes an argument following the standard Windows command-line rules.</summary>
     private static string Quote(string s)
