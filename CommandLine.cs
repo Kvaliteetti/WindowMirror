@@ -33,7 +33,8 @@ public sealed class CliOptions
         "  --position X,Y     Top-left corner of the target on screen (pixels; default: just right of the source region)\n" +
         "  --opacity P        Target opacity in percent, 0 to 100 (default 100)\n" +
         "  --hide-when-inactive  Show the target only while the source window is active\n" +
-        "  --start            Start mirroring immediately\n" +
+        "  --start            Start mirroring immediately. If the source window isn't open yet, wait for it\n" +
+        "                     (and wait again whenever it has been closed).\n" +
         "  --edit             Start mirroring and open in edit mode\n" +
         "  --help             Show this help\n\n" +
         "Example (two regions of one window):\n" +

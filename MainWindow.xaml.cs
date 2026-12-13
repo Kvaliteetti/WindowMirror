@@ -33,6 +33,13 @@ public partial class MainWindow : Window
     private IntPtr _foregroundHook;    // WinEvent hook: tells us at once when the active window changes
     private NativeMethods.WinEventDelegate? _foregroundProc;   // kept in a field so it isn't garbage-collected
 
+    // Waiting for the source window: if the command line names a program that isn't open yet (or has been closed),
+    // a timer looks for it once a second and starts mirroring as soon as it appears.
+    private readonly DispatcherTimer _watchTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private Func<IEnumerable<WindowItem>, WindowItem?>? _watchFinder;   // finds the watched window; null = not watching
+    private string _watchText = "";    // what is being waited for, for messages
+    private bool _watchEdit;           // open edit mode when the window is found (--edit); only the first time
+
     /// <summary>The region selected in the drop-down.</summary>
     private Region Current => (RegionCombo.SelectedItem as Region) ?? _regions[0];
 
@@ -41,6 +48,7 @@ public partial class MainWindow : Window
         InitializeComponent();
 
         _monitor.Tick += Monitor_Tick;
+        _watchTimer.Tick += WatchTick;
         _sourceFrame.UserRectChanged += SourceFrameMoved;
         _sourceFrame.Bounds = () => TryGetSourceBounds(out var b) ? (PxRect?)b : null;   // keep the blue frame inside the source window
 
@@ -89,6 +97,7 @@ public partial class MainWindow : Window
         {
             if (_foregroundHook != IntPtr.Zero) NativeMethods.UnhookWinEvent(_foregroundHook);
             _monitor.Stop();
+            _watchTimer.Stop();
             foreach (var r in _regions) r.Overlay.Close();
             _sourceFrame.Close();
         };
@@ -336,30 +345,32 @@ public partial class MainWindow : Window
         var specs = opts.Regions.Count > 0 ? opts.Regions : opts.Packed?.Regions;
         if (specs is { Count: > 0 }) ReplaceRegions(specs);
 
-        // The window: --window wins over the one inside a packed code.
-        string? windowProblem = null;
-        var items = (IEnumerable<WindowItem>)WindowCombo.ItemsSource;
-        WindowItem? match = null;
+        // The window: --window wins over the one inside a packed code. Either way it is described by a "finder" that
+        // can look for the window again later (if it isn't open yet, or has been closed).
+        Func<IEnumerable<WindowItem>, WindowItem?>? finder = null;
+        string wanted = "";
         if (opts.Window is not null)
         {
             // The name of the program first ("notepad" or "notepad.exe"): its front-most window is used.
             string program = opts.Window.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? opts.Window[..^4] : opts.Window;
-            match = new WindowSelector { Process = program }.Resolve(items, i => i.Title, i => i.Process, i => i.ZOrder);
+            var byProgram = new WindowSelector { Process = program };
+            string byTitle = opts.Window;
+            wanted = $"\"{byTitle}\"";
 
-            // Older commands name the window by its title instead: the exact title, else a part of it.
-            match ??=
-                items.FirstOrDefault(i => string.Equals(i.Title, opts.Window, StringComparison.OrdinalIgnoreCase)) ??
-                items.FirstOrDefault(i => i.Title.Contains(opts.Window, StringComparison.OrdinalIgnoreCase));
-
-            if (match is null) windowProblem = $"No open window matches \"{opts.Window}\".";
+            finder = list =>
+                byProgram.Resolve(list, i => i.Title, i => i.Process, i => i.ZOrder) ??
+                // Older commands name the window by its title instead: the exact title, else a part of it.
+                list.FirstOrDefault(i => string.Equals(i.Title, byTitle, StringComparison.OrdinalIgnoreCase)) ??
+                list.FirstOrDefault(i => i.Title.Contains(byTitle, StringComparison.OrdinalIgnoreCase));
         }
         else if (opts.Packed is { Window.IsEmpty: false } packed)
         {
-            match = packed.Window.Resolve(items, i => i.Title, i => i.Process, i => i.ZOrder);
-
-            if (match is null) windowProblem = $"No open window matches {packed.Window.Describe()}.";
+            var selector = packed.Window;
+            wanted = selector.Describe();
+            finder = list => selector.Resolve(list, i => i.Title, i => i.Process, i => i.ZOrder);
         }
 
+        var match = finder?.Invoke((IEnumerable<WindowItem>)WindowCombo.ItemsSource);
         if (match is not null)
         {
             _suppressAutoStart = true;   // selecting the window must not start mirroring unless --start/--edit/-p says so
@@ -368,15 +379,37 @@ public partial class MainWindow : Window
         }
 
         // Problems are reported and block auto-start; values that were valid are still filled in.
+        // A window that isn't open yet is no problem when mirroring is meant to start: it is waited for.
+        bool watch = finder is not null && (opts.Start || opts.Edit);
         var problems = new List<string>(opts.Errors);
-        if (windowProblem is not null) problems.Add(windowProblem);
+        if (finder is not null && match is null && !watch) problems.Add($"No open window matches {wanted}.");
         if (problems.Count > 0)
         {
             SetStatus(string.Join(" ", problems));
             return;
         }
 
-        if (opts.Edit) EditToggle.IsChecked = true;     // the Checked handler starts mirroring and reports problems
+        if (watch)
+        {
+            // Keep an eye on the window: wait for it if it isn't open yet, and again whenever it has been closed.
+            _watchFinder = finder;
+            _watchText = wanted;
+            _watchEdit = opts.Edit;
+            UpdateStartStopButton();
+
+            if (match is null)
+            {
+                _watchTimer.Start();
+                SetStatus($"Waiting for {wanted} to open…");
+                return;
+            }
+        }
+
+        if (opts.Edit)
+        {
+            _watchEdit = false;
+            EditToggle.IsChecked = true;     // the Checked handler starts mirroring and reports problems
+        }
         else if (opts.Start) ApplyAndReport();
     }
 
@@ -456,7 +489,8 @@ public partial class MainWindow : Window
 
     // ---------- Source window list ----------
 
-    private void RefreshWindows()
+    /// <summary>The windows that can be mirrored, front to back: visible, with a title, not cloaked.</summary>
+    private List<WindowItem> EnumerateWindows()
     {
         var items = new List<WindowItem>();
         var programs = new Dictionary<uint, string>();   // process ID -> program name, looked up once per program
@@ -476,6 +510,13 @@ public partial class MainWindow : Window
             if (title.Length > 0) items.Add(new WindowItem(h, title, ProgramNameOf(h, programs), zOrder++));
             return true;
         }, IntPtr.Zero);
+
+        return items;
+    }
+
+    private void RefreshWindows()
+    {
+        var items = EnumerateWindows();
 
         var previous = (WindowCombo.SelectedItem as WindowItem)?.Hwnd;
         var sorted = items.OrderBy(i => i.Title, StringComparer.CurrentCultureIgnoreCase).ToList();
@@ -524,6 +565,7 @@ public partial class MainWindow : Window
     private void WindowCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_refreshing) return;
+        if (!_suppressAutoStart) CancelWatch();   // choosing a window yourself ends any waiting
 
         UpdateSourceInfo();
         UpdateAllDefaultTargetPositions();   // a newly chosen window gets the default spots right of its source regions
@@ -635,8 +677,9 @@ public partial class MainWindow : Window
     /// <summary>One button for both actions: Start while idle, Stop while mirroring (or waiting for a restore).</summary>
     private void StartStop_Click(object sender, RoutedEventArgs e)
     {
-        if (_mirroring || _needsStart)
+        if (_mirroring || _needsStart || _watchFinder is not null)
         {
+            CancelWatch();   // Stop also ends any waiting for the window
             StopMirroring();
             SetStatus("Stopped.");
         }
@@ -647,7 +690,61 @@ public partial class MainWindow : Window
     }
 
     private void UpdateStartStopButton() =>
-        StartStopButton.Content = _mirroring || _needsStart ? "Stop" : "Start";
+        StartStopButton.Content = _mirroring || _needsStart || _watchFinder is not null ? "Stop" : "Start";
+
+    /// <summary>Stops waiting for the source window (and stops resuming when it has been closed).</summary>
+    private void CancelWatch()
+    {
+        if (_watchFinder is null && !_watchTimer.IsEnabled) return;
+
+        _watchFinder = null;
+        _watchText = "";
+        _watchEdit = false;
+        _watchTimer.Stop();
+        UpdateStartStopButton();
+    }
+
+    /// <summary>Once a second while waiting: looks for the window and starts mirroring as soon as it has appeared.</summary>
+    private void WatchTick(object? sender, EventArgs e)
+    {
+        if (_watchFinder is null)
+        {
+            _watchTimer.Stop();
+            return;
+        }
+        if (_mirroring || _needsStart) return;   // already mirroring, or waiting for a found window to be restored
+
+        var found = _watchFinder(EnumerateWindows());
+        if (found is null) return;
+
+        // Found: put it in the list, select it and start, just as if it had been chosen at launch.
+        _watchTimer.Stop();
+        RefreshWindows();
+        var item = ((IEnumerable<WindowItem>)WindowCombo.ItemsSource).FirstOrDefault(i => i.Hwnd == found.Hwnd);
+        if (item is null)
+        {
+            _watchTimer.Start();   // it is gone again already: keep waiting
+            return;
+        }
+
+        _suppressAutoStart = true;
+        try { WindowCombo.SelectedItem = item; }
+        finally { _suppressAutoStart = false; }
+
+        bool edit = _watchEdit;
+        _watchEdit = false;
+        if (edit) EditToggle.IsChecked = true;
+        else ApplyAndReport();
+
+        if (_mirroring)
+        {
+            if (!edit) SetStatus(WithNote($"Found {_watchText}. Mirroring started."));
+        }
+        else if (!_needsStart)
+        {
+            CancelWatch();   // starting failed (the status line says why): don't retry every second
+        }
+    }
 
     private void ApplyAndReport()
     {
@@ -683,7 +780,17 @@ public partial class MainWindow : Window
         if (!NativeMethods.IsWindow(_sourceHwnd))
         {
             StopMirroring();
-            SetStatus("Source window was closed. Pick a window to start again.");
+
+            if (_watchFinder is not null)
+            {
+                // Started from the command line with a program name: resume when that program opens a window again.
+                _watchTimer.Start();
+                SetStatus($"Source window was closed. Waiting for {_watchText} to open again…");
+            }
+            else
+            {
+                SetStatus("Source window was closed. Pick a window to start again.");
+            }
             return;
         }
 
