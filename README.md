@@ -16,7 +16,7 @@ Window Mirror shows a live copy of part of another window in a separate, always-
 
 ## Features
 
-- Live mirror of any part of a window's client area.
+- Live mirror of one or more parts of a window's client area.
 - Scale, change its opacity, and place it anywhere on the screen using mouse and/or numeric values in textfields.
 - Every setting can be given on the command line, and **Copy command** turns the current settings into a command you can paste into a shortcut or a terminal.
 
@@ -38,3 +38,17 @@ Things to know:
 2. Press **Edit Mode** to use mouse to adjust source and target region positions. Alternatively you can adjust textfield values for more precise control.
 3. To save your settings for future use, press **Copy Command**. This will copy the command line run command to clipboard that you can use to start the program with current the settings. 
 4. For example, you can add this to a shortcut by right clicking your desktop -> New -> Shortcut. In **Type the location of the item** field paste (Ctrl+v) the value into the field. Press **Next** and name it as you like and press **Finish**. Running this shortcut will start the WindowMirror with your saved settings.
+
+## Changelog
+
+**1.2:**
+- "Copy command" button now uses more packed command line command to make it harder to hit 260 character limit. Holding shift while pressing the button will show the more readable format.
+- --window command line option now uses program name to identify what window to mirror, instead of the window title name.
+- --window command line option now waits until the program window appears. With this change you can start Window Mirror before starting a program window you want to mirror.
+
+**1.1:**
+- Support for multiple region mirroring at the same time without a need to run multiple instances of this program
+- Updated layout.
+
+**1.0:**
+- Initial Release
